@@ -532,6 +532,10 @@ function RevenuePanel(props: { loading: boolean; options: AgentOptions }) {
       props.options.employees,
       platformKpiRows.tiktok,
       platformKpiRows.douyin,
+      [
+        ...managerEmployees.map((employee) => ({ id: employee.id, name: getEmployeeName(employee) || employee.full_name })),
+        ...records.filter((record) => record.has_revenue_record && record.reporting_manager_employee_id).map((record) => ({ id: record.reporting_manager_employee_id!, name: getManagementRecordAgentName(record) })),
+      ],
     );
     const employeeRegions = new Map(props.options.employees.map((employee) => [employee.id, employee.region_id]));
     return eligibleAgents.filter((agent) => {
@@ -539,7 +543,7 @@ function RevenuePanel(props: { loading: boolean; options: AgentOptions }) {
       if (filters.regionId && employeeRegions.get(agent.id) !== filters.regionId) return false;
       return true;
     });
-  }, [filters.managerEmployeeId, filters.regionId, platformKpiRows, props.options.employees]);
+  }, [filters.managerEmployeeId, filters.regionId, managerEmployees, platformKpiRows, props.options.employees, records]);
   const visibleOfflineRows = useMemo(() => {
     const employeeRegions = new Map(offlineManagerEmployees.map((employee) => [employee.id, employee.region_id]));
 
@@ -591,12 +595,12 @@ function RevenuePanel(props: { loading: boolean; options: AgentOptions }) {
       creatorType: filters.creatorType,
       regionId: filters.regionId,
       revenueCycle: filters.revenueCycle,
-    })
+    }, props.options.employees)
       .then((employees) => { if (active) setManagerEmployees(employees); })
       .catch(() => { if (active) setManagerEmployees([]); });
 
     return () => { active = false; };
-  }, [filters.creatorType, filters.platform, filters.regionId, filters.revenueCycle, managerOptionDateRange.endDate, managerOptionDateRange.startDate]);
+  }, [filters.creatorType, filters.platform, filters.regionId, filters.revenueCycle, managerOptionDateRange.endDate, managerOptionDateRange.startDate, props.options.employees]);
 
   useEffect(() => {
     let active = true;

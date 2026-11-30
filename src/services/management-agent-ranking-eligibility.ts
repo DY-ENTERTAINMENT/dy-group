@@ -9,21 +9,24 @@ export type ManagementAgentRosterRow = {
 export type EligibleManagementAgent = { id: string; name: string };
 
 /**
- * The ranking is a current-roster view: an active employee must currently own
- * at least one valid creator on either platform. Both tabs receive this same
- * merged roster, so platform-specific historical revenue cannot change it.
+ * Merge current managers with attributed revenue owners in the selected period.
  */
 export function getEligibleManagementAgents(
   employees: ManagementAgentStatus[],
   tiktokRows: ManagementAgentRosterRow[],
   douyinRows: ManagementAgentRosterRow[],
+  historicalAgents: EligibleManagementAgent[] = [],
 ): EligibleManagementAgent[] {
-  const activeEmployeeIds = new Set(employees.filter((employee) => employee.status === 'active').map((employee) => employee.id));
+  const activeEmployeeIds = new Set(employees.filter((employee) => employee.status === 'active' || employee.status === 'probation').map((employee) => employee.id));
   const agents = new Map<string, EligibleManagementAgent>();
 
   [...tiktokRows, ...douyinRows].forEach((row) => {
     if (!activeEmployeeIds.has(row.agent_employee_id) || row.managed_creator_count < 1) return;
     if (!agents.has(row.agent_employee_id)) agents.set(row.agent_employee_id, { id: row.agent_employee_id, name: row.agent_name });
+  });
+
+  historicalAgents.forEach((agent) => {
+    if (activeEmployeeIds.has(agent.id) && !agents.has(agent.id)) agents.set(agent.id, agent);
   });
 
   return Array.from(agents.values());

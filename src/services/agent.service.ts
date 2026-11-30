@@ -415,9 +415,32 @@ export const printMethodLabels: Record<PrintMethod, string> = {
   self_print: '自费打印',
 };
 
+function logTikTokKpiFailure(error: unknown, elapsedMs: number, status: unknown) {
+  const detail = typeof error === 'object' && error !== null ? error as { code?: unknown; message?: unknown } : {};
+  const code = typeof detail.code === 'string' && /^(?:[0-9A-Z]{5}|PGRST[0-9]{3})$/.test(detail.code) ? detail.code : null;
+  const message = typeof detail.message === 'string' ? detail.message.trim() : '';
+  const safeMessages = /^(?:canceling statement due to statement timeout|canceling statement due to user request|statement timeout|permission denied\.?|failed to fetch|typeerror: failed to fetch|load failed|networkerror when attempting to fetch resource\.?|gateway timeout|bad gateway|service unavailable|request timeout)$/i;
+  console.error('TikTok KPI RPC 读取失败', {
+    code,
+    message: safeMessages.test(message) ? message : '错误内容已隐藏，避免输出敏感资料',
+    elapsedMs: Math.round(elapsedMs),
+    failedAt: new Date().toISOString(),
+    httpStatus: typeof status === 'number' && status >= 100 && status <= 599 ? status : null,
+  });
+}
+
 export const agentService = {
   async listAgentPlatformRevenueKpiSummary(month: string, platform: CreatorPlatform): Promise<AgentPlatformRevenueKpiSummary[]> {
-    const { data, error } = await db.rpc('get_agent_platform_revenue_kpi_summary', { p_month: `${month}-01`, p_platform: platform });
+    const startedAt = platform === 'tiktok' ? performance.now() : 0;
+    let response: any;
+    try {
+      response = await db.rpc('get_agent_platform_revenue_kpi_summary', { p_month: `${month}-01`, p_platform: platform });
+    } catch (error) {
+      if (platform === 'tiktok') logTikTokKpiFailure(error, performance.now() - startedAt, null);
+      throw error;
+    }
+    const { data, error } = response;
+    if (error && platform === 'tiktok') logTikTokKpiFailure(error, performance.now() - startedAt, response.status);
     if (error) throw error;
     if ((data ?? []).some((row: any) => row.unverified_amount == null || row.unverified_record_count == null || !Array.isArray(row.cycle_sources))) {
       throw new Error('平台 KPI 数据库契约尚未更新，无法确认历史未核验流水风险');
@@ -493,9 +516,10 @@ export const agentService = {
     return (data ?? []) as ManagementRevenueManagerOption[];
   },
 
-  async listManagementRevenueRepresentativeOptions(input: { startDate: string; endDate: string; platform?: '' | CreatorPlatform; creatorType?: '' | '5+1' | 'non_5_1'; status?: ManagementRevenueStatusFilter; regionId?: string; revenueCycle?: '' | 'weekly' | 'monthly' | 'none' }): Promise<RevenueRepresentativeOption[]> {
+  async listManagementRevenueRepresentativeOptions(input: { startDate: string; endDate: string; platform?: '' | CreatorPlatform; creatorType?: '' | '5+1' | 'non_5_1'; status?: ManagementRevenueStatusFilter; regionId?: string; revenueCycle?: '' | 'weekly' | 'monthly' | 'none' }, employees: AgentOptions['employees']): Promise<RevenueRepresentativeOption[]> {
     const records = await readManagementRevenueRoster(db, input);
-    return [...new Map(records.filter(row => row.reporting_manager_employee_id).map(row => [row.reporting_manager_employee_id, { id: row.reporting_manager_employee_id, full_name: row.reporting_manager_full_name, nickname: row.reporting_manager_nickname }])).values()] as RevenueRepresentativeOption[];
+    const managerIds = new Set(records.flatMap(row => [row.creator_current_manager_employee_id, row.has_revenue_record ? row.reporting_manager_employee_id : null]).filter(Boolean));
+    return employees.filter(employee => (employee.status === 'active' || employee.status === 'probation') && managerIds.has(employee.id));
   },
   async listCurrentRevenueRepresentativeOptions(regionId?: string): Promise<RevenueRepresentativeOption[]> {
     const { data, error } = await db.rpc('list_current_revenue_representative_options', {
