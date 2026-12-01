@@ -1,6 +1,6 @@
 {
   "framework": "vite",
-  "buildCommand": "npm run build",
+  "buildCommand": "VITE_DESIGNER_PRODUCTION_ENABLED=true npm run build",
   "outputDirectory": "dist",
   "installCommand": "npm install",
   "rewrites": [

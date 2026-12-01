@@ -26,6 +26,7 @@ import { ScoutPage } from '../pages/ScoutPage';
 import { AgentPage } from '../pages/AgentPage';
 import { CreatorActivityCalendarPage } from '../pages/CreatorActivityCalendarPage';
 import { DesignerPage } from '../pages/DesignerPage';
+import { DesignerProductionPage } from '../pages/DesignerProductionPage';
 import { OfflineLiveRoomManagementPage } from '../pages/OfflineLiveRoomManagementPage';
 import { DesignerManagementPage } from '../pages/DesignerManagementPage';
 import { CreatorMonthlyKpiPage } from '../pages/CreatorMonthlyKpiPage';
@@ -181,6 +182,7 @@ export const router = createBrowserRouter([
               </RequirePermission>
             ),
           },
+          { path: getMenuPath('designer-production'), element: <RequirePermission permissionKey="designer-production"><DesignerProductionPage /></RequirePermission> },
           {
             path: getMenuPath('scout-recruiting-data'),
             element: (

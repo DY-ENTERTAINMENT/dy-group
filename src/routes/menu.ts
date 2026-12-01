@@ -169,6 +169,7 @@ export const menuItems: MenuItem[] = [
     section: '工作工具',
     group: '美工',
   },
+  { key: 'designer-production', label: '制作进度', path: '/tools/designer/production', icon: ClipboardList, section: '工作工具', group: '美工' },
   {
     key: 'staff',
     label: '工作人员',
