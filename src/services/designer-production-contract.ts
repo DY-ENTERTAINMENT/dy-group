@@ -17,6 +17,8 @@ export type ProductionTask = {
   expectedCompletionDate: string | null;
   note: string | null;
   confirmedDesignSubmissionId: string | null;
+  tiktokId?: string | null;
+  douyinId?: string | null;
 };
 
 /** Keep unavailable/ambiguous history separate from the four actionable states. */

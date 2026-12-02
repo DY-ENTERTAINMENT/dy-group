@@ -8,7 +8,7 @@ export function filterProductionTasks(tasks: readonly ProductionTask[], filters:
   return tasks.filter(task => (!filters.status || task.status === filters.status)
     && (!filters.month || Boolean(task.eventDate?.startsWith(filters.month)))
     && (!filters.mineOnly || Boolean(filters.viewerProfileId && task.ownerProfileId === filters.viewerProfileId))
-    && (!query || [task.itemName, task.creator, task.agent, task.stageId, task.ownerName ?? ''].some(value => value.toLocaleLowerCase().includes(query))))
+    && (!query || [task.itemName, task.creator, task.agent, task.requestId, task.stageId, task.ownerName ?? '', task.tiktokId ?? '', task.douyinId ?? ''].some(value => value.toLocaleLowerCase().includes(query))))
     .sort((a, b) => rank(a) - rank(b) || (a.eventDate ?? '9999').localeCompare(b.eventDate ?? '9999'));
 }
 export function countProductionTasks(tasks: readonly ProductionTask[]): Record<ProductionStatus, number> {
