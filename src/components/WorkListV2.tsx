@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { loadWorkList, saveWorkListChanges, type WorkData as Data, type WorkTask as Task, type WorkCategory as Category } from '../services/work-list-v2.service';
-import { Check, ClipboardList, ChevronDown, ChevronRight, Folder, FolderPlus, GripVertical, MessageSquare, MoreHorizontal, Plus, RefreshCw, X } from 'lucide-react';
+import type { WorkCategory as Category } from '../services/work-list-v2.service';
+import { PeoplePicker, SharedSummary, StaffOverview, WorkDetails, WorkDialog } from './WorkListCollaboration';
+import { addFeedback, assignmentStatus, canManage, employeeName, emptyPeople, formatTime, inbox, isUnread, peopleWithAccess, readyFor, removesLastUnconfirmed, requiresConfirmation, setPeople, workType,
+  type Assignment, type CollaborationPreview, type Data, type Employee, type People, type Progress, type Task, type WorkListSaveOptions, type WorkStatus, type WorkType } from './work-list-collaboration';
+import { Check, ClipboardList, Clock, Users, ChevronDown, ChevronRight, Folder, FolderPlus, GripVertical, MessageSquare, MoreHorizontal, Plus, RefreshCw, X } from 'lucide-react';
 
 type Drag = { type: 'outer' | 'task' | 'sub'; id: string; taskId?: string };
 const uid = () => crypto.randomUUID();
@@ -8,7 +11,16 @@ const todayMalaysia = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/K
 const emptyData: Data = { categories: [], tasks: [], outer: [] };
 function reorder<T>(arr:T[], from:number, to:number) { const copy = [...arr]; if (from < 0 || to < 0 || from === to) return copy; const [item] = copy.splice(from,1); copy.splice(to,0,item); return copy; }
 
-export function WorkListV2() {
+type Backend = {
+  load: () => Promise<{ data: Data; revision: string; collaboration?: CollaborationPreview }>;
+  save: (before: Data, after: Data, revision: string, options?: WorkListSaveOptions) => Promise<string>;
+  collaborationVersion?: (id: string) => string;
+};
+const workTypes = [['all','全部工作'],['personal','个人工作'],['published','我发布的'],['assigned','分配给我'],['shared','共享给我']] as const;
+export function WorkListV2({ backend, collaboration: previewOverride }: { backend: Backend; collaboration?: CollaborationPreview }) {
+  const [serverCollaboration, setServerCollaboration] = useState<CollaborationPreview>();
+  const preview = previewOverride ?? serverCollaboration;
+  const preferenceOwner = useRef(previewOverride?.actor.id);
   const [data,renderData] = useState<Data>(emptyData);
   const current = useRef<Data>(emptyData);
   const revision = useRef('0');
@@ -21,11 +33,23 @@ export function WorkListV2() {
   const [error,setError] = useState('');
   async function reload() {
     setLoading(true);
-    try { await pending.current; const loaded = await loadWorkList(); current.current=loaded.data; confirmed.current=loaded.data; revision.current=loaded.revision; renderData(loaded.data); failed.current=false; setError(''); }
+    try {
+      await pending.current;
+      const loaded = await backend.load();
+      const context = loaded.collaboration;
+      if (!previewOverride && preferenceOwner.current !== context?.actor.id) {
+        preferenceOwner.current = context?.actor.id;
+        setFilter(context?.preferences.status ?? 'open');
+        setTypeFilter(context?.preferences.type ?? 'all');
+        setDirectory([]);
+      }
+      setServerCollaboration(context);
+      current.current=loaded.data; confirmed.current=loaded.data; revision.current=loaded.revision; renderData(loaded.data); failed.current=false; setError('');
+    }
     catch(e) { setError(e instanceof Error ? e.message : '读取工作清单失败，请稍后重试。'); }
     finally { setLoading(false); }
   }
-  function setData(update: Data | ((old:Data)=>Data)) {
+  function setData(update: Data | ((old:Data)=>Data), options?: WorkListSaveOptions) {
     if (failed.current || loading) return;
     const before=current.current;
     const next=typeof update==='function'?update(before):update;
@@ -33,11 +57,23 @@ export function WorkListV2() {
     current.current=next; renderData(next); pendingCount.current++; setSaving(true);
     pending.current=pending.current.then(async()=>{
       if(failed.current) return;
-      try { revision.current = await saveWorkListChanges(before,next,revision.current); confirmed.current=next; }
+      try { revision.current = await backend.save(before,next,revision.current,options); confirmed.current=next; }
       catch(e) { failed.current=true; current.current=confirmed.current; renderData(confirmed.current); setError('本次更改未保存，已恢复至上次保存状态：'+(e instanceof Error ? e.message : '保存失败')+'。请刷新并重新操作。'); }
     }).finally(()=>{ pendingCount.current--; if (!pendingCount.current) setSaving(false); });
   }
-  const [filter,setFilter] = useState<'open'|'today'|'overdue'|'completed'|'categories'>('open');
+  const [filter,setFilter] = useState<WorkStatus>(preview?.preferences.status ?? 'open');
+  const [typeFilter,setTypeFilter] = useState<WorkType>(preview?.preferences.type ?? 'all');
+  const [people,setPeopleDraft] = useState<People>(emptyPeople);
+  const [directory,setDirectory] = useState<Employee[]>([]);
+  const [directoryError,setDirectoryError] = useState('');
+  const [accessError,setAccessError] = useState('');
+  const pickerEmployees = [...new Map([...(preview?.employees ?? []), ...directory].map(person => [person.id, person])).values()];
+  const [access,setAccess] = useState<{ task?: string; category?: string; selected: string[]; review: boolean } | null>(null);
+  const [details,setDetails] = useState<string[]>([]);
+  const [detailDialog,setDetailDialog] = useState<string | null>(null);
+  const [completion,setCompletion] = useState<{ task: string; item: Assignment; reviewRevision?: string } | null>(null);
+  const [overview,setOverview] = useState(false);
+  useEffect(() => { preview?.savePreferences(filter, typeFilter); }, [preview, filter, typeFilter]);
   const [closed,setClosed] = useState<string[]>([]);
   const [expanded,setExpanded] = useState<string[]>([]);
   const [menu,setMenu] = useState<string | null>(null);
@@ -59,9 +95,58 @@ export function WorkListV2() {
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => { void reload(); }, []);
   const tasks = data.tasks;
+  const confirmCount = preview ? tasks.reduce((count, task) => count + readyFor(task, preview.actor), 0) : 0;
   const counts = { open:tasks.filter(t=>!t.done).length, today:tasks.filter(t=>!t.done && t.date===todayMalaysia()).length, overdue:tasks.filter(t=>!t.done && t.date && t.date<todayMalaysia()).length, completed:tasks.filter(t=>t.done).length, categories:data.categories.length };
-  const visible = (t:Task) => filter==='completed' ? t.done : !t.done && ((filter==='open' || filter==='categories') || filter==='today' && t.date===todayMalaysia() || filter==='overdue' && !!t.date && t.date<todayMalaysia());
-  const updateTask = (id:string, fn:(t:Task)=>Task) => setData(d=>({...d,tasks:d.tasks.map(t=>t.id===id?fn(t):t)}));
+  const visible = (t:Task) => {
+    if (filter === 'confirm' && preview) return readyFor(t, preview.actor) > 0;
+    if (preview && typeFilter !== 'all' && workType(t, preview.actor) !== typeFilter) return false;
+    return filter==='completed' ? t.done : !t.done && ((filter==='open' || filter==='categories') || filter==='today' && t.date===todayMalaysia() || filter==='overdue' && !!t.date && t.date<todayMalaysia());
+  };
+  const updateTask = (id:string, fn:(t:Task)=>Task, options?: WorkListSaveOptions) =>
+    setData(d=>({...d,tasks:d.tasks.map(t=>t.id===id?fn(t):t)}), options);
+  const toggleDetails = (t: Task) => {
+    const open = details.includes(t.id);
+    setDetails(ids => open ? ids.filter(id => id !== t.id) : [...ids, t.id]);
+    if (!open) markRead(t);
+  };
+  function markRead(t: Task) {
+    if (!preview || !t.collaboration || !isUnread(t.collaboration, preview.actor)) return;
+    updateTask(t.id, task => task.collaboration ? { ...task, collaboration: { ...task.collaboration, seen: task.collaboration.latest?.id } } : task);
+  }
+  function openAccess(task?: Task, category?: string) {
+    loadDirectory();
+    setAccessError('');
+    setPeopleDraft(peopleWithAccess(task?.collaboration));
+    setAccess({ task: task?.id, category, selected: [], review: false });
+    setMenu(null);
+  }
+  function loadDirectory() {
+    setDirectoryError('');
+    if (preview?.loadDirectory) void preview.loadDirectory().then(setDirectory).catch(() => setDirectoryError('无法读取员工目录，请重试。'));
+  }
+  function eligible(task: Task, category: string) {
+    return task.category === category && !task.done && (!task.collaboration || task.collaboration.publisher === preview?.actor.id);
+  }
+  function saveAccess() {
+    if (!preview || !access) return;
+    const selected = current.current.tasks.find(task => task.id === access.task);
+    if (removesLastUnconfirmed(selected?.collaboration, people)) {
+      setAccessError('请保留一位未确认负责人，或在同一次修改中指定接手人。取消分配不会完成工作。');
+      return;
+    }
+    setData(d => ({ ...d, tasks: d.tasks.map(task => {
+      if (task.id === access.task) return setPeople(task, preview.actor, people);
+      if (!access.category || !access.review || !access.selected.includes(task.id) || !eligible(task, access.category)) return task;
+      const work = task.collaboration;
+      return setPeople(task, preview.actor, { ...peopleWithAccess(work), viewers: [...work?.viewers ?? [], ...people.viewers] });
+    }) }), access.category ? { categoryShare: { category: access.category, tasks: access.selected, viewers: people.viewers } } : undefined);
+    setAccess(null);
+  }
+  function collaborationDetails(task: Task) {
+    return preview && <WorkDetails task={task} preview={preview} saving={saving} submit={(recipient: string | null, note: string, progress?: Progress) =>
+      updateTask(task.id, currentTask => addFeedback(currentTask, preview.actor, recipient, note, progress))}
+      confirm={item => setCompletion({ task: task.id, item, reviewRevision: backend.collaborationVersion?.(task.id) })}/>;
+  }
   const moveTask = (id:string, category:string | null, before?:string, outerBefore?:string) => setData(d => { const task=d.tasks.find(t=>t.id===id); if(!task || id===before) return d; const rest=d.tasks.filter(t=>t.id!==id); const target=before ? rest.findIndex(t=>t.id===before) : -1; rest.splice(target<0?rest.length:target,0,{...task,category}); let outer=d.outer.filter(x=>x!==id); if(category===null) { const index=outerBefore ? outer.indexOf(outerBefore) : before ? outer.indexOf(before) : -1; outer.splice(index<0?outer.length:index,0,id); } if(task.category===category && JSON.stringify(d.outer)===JSON.stringify(outer) && JSON.stringify(d.tasks.filter(t=>t.category===category).map(t=>t.id))===JSON.stringify(rest.filter(t=>t.category===category).map(t=>t.id))) return d; return {...d,tasks:rest,outer}; });
   const shift = (type:'outer'|'task'|'sub', id:string, direction:number, taskId?:string) => setData(d=> { if(type==='outer') { const i=d.outer.indexOf(id); const j=i+direction; return j<0||j>=d.outer.length?d:{...d,outer:reorder(d.outer,i,j)}; } if(type==='sub') return {...d,tasks:d.tasks.map(t=> { if(t.id!==taskId)return t; const i=t.subs.findIndex(s=>s.id===id), j=i+direction; return j<0||j>=t.subs.length?t:{...t,subs:reorder(t.subs,i,j)}; })}; const task=d.tasks.find(t=>t.id===id); if(!task)return d; const siblings=d.tasks.filter(t=>t.category===task.category); const i=siblings.findIndex(t=>t.id===id), target=siblings[i+direction]; if(!target)return d; const a=d.tasks.findIndex(t=>t.id===id), b=d.tasks.findIndex(t=>t.id===target.id); return {...d,tasks:reorder(d.tasks,a,b)}; });
   function drop(target:HTMLElement | null) {
@@ -120,28 +205,90 @@ export function WorkListV2() {
   function pointerUp(e:PointerEvent<HTMLButtonElement>) { if(drag.current){updateDragTarget(e.clientX,e.clientY);drop(targetAt(e.clientX,e.clientY));} cleanup(); }
   const grip = (source:Drag) => <button type="button" className="wv-grip" aria-label="按住拖动排序" title="按住拖动排序" onPointerDown={e=>handlePointer(e,source)} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={cleanup}><GripVertical size={16}/></button>;
   const dropClass = (type:string,id:string) => hover===`${type}:${id}:before`?' wv-drop-before':hover===`${type}:${id}:after`?' wv-drop-after':'';
-  function saveTask() { if(!editor?.title.trim())return; setData(d=> { const exists=d.tasks.some(t=>t.id===editor.id); const outer=d.outer.filter(x=>x!==editor.id); if(!editor.category) { const old=d.outer.indexOf(editor.id); outer.splice(old<0?outer.length:Math.min(old,outer.length),0,editor.id); } return {...d,tasks:exists?d.tasks.map(t=>t.id===editor.id?editor:t):[...d.tasks,editor],outer}; }); setEditor(null); setNewSub(''); }
-  const newTask = () => setEditor({id:uid(),title:'',category:null,date:'',priority:'普通',note:'',done:false,subs:[]});
-  function taskRow(t:Task) { const isExpanded=expanded.includes(t.id); return <div className={'wv-task-wrap'+dropClass('task',t.id)} key={t.id} data-drop="task" data-id={t.id}><div className="wv-task">
-    {grip({type:'task',id:t.id})}<input type="checkbox" aria-label={`完成 ${t.title}`} checked={t.done} onChange={()=>updateTask(t.id,x=>({...x,done:!x.done}))}/><button className={'wv-task-name'+(t.done?' done':'')} onClick={()=>{setEditor({...t,subs:t.subs.map(s=>({...s}))});setMenu(null);}}>{t.title}</button>
-    {t.note && <button className="wv-small-icon" aria-label="查看备注" onClick={()=>setEditor({...t,subs:t.subs.map(s=>({...s}))})}><MessageSquare size={15}/></button>}{t.date && <span className="wv-date">{t.date.slice(5)}</span>}{t.subs.length>0 && <button className="wv-sub-toggle" onClick={()=>setExpanded(a=>isExpanded?a.filter(x=>x!==t.id):[...a,t.id])}>{t.subs.filter(s=>s.done).length}/{t.subs.length} {isExpanded?<ChevronDown size={15}/>:<ChevronRight size={15}/>}</button>}
-    <div className="wv-menu-wrap"><button className="wv-small-icon" aria-label={`${t.title} 更多操作`} onClick={()=>setMenu(menu===t.id?null:t.id)}><MoreHorizontal size={18}/></button>{menu===t.id && <div className="wv-menu"><button onClick={()=>{shift(t.category?'task':'outer',t.id,-1);setMenu(null);}}>上移</button><button onClick={()=>{shift(t.category?'task':'outer',t.id,1);setMenu(null);}}>下移</button><button onClick={()=>{moveTask(t.id,null);setMenu(null);}}>移为独立工作</button>{data.categories.filter(c=>c.id!==t.category).map(c=><button key={c.id} onClick={()=>{moveTask(t.id,c.id);setMenu(null);}}>移动至 {c.name}</button>)}<button onClick={()=>{setEditor({...t,subs:t.subs.map(s=>({...s}))});setMenu(null);}}>编辑</button><button className="wv-danger" onClick={()=>{setDeleteTask(t.id);setMenu(null);}}>删除</button></div>}</div></div>
-    {isExpanded && <div className="wv-subs"><div className="wv-sub-heading">子任务 <span>{t.subs.filter(s=>s.done).length}/{t.subs.length} · {Math.round(t.subs.filter(s=>s.done).length/t.subs.length*100)}%</span></div><div className="wv-progress"><i style={{width:`${t.subs.filter(s=>s.done).length/t.subs.length*100}%`}}/></div>{t.subs.map(s=><div className={'wv-sub'+dropClass('sub',s.id)} key={s.id} data-drop="sub" data-id={s.id} data-task={t.id}>{grip({type:'sub',id:s.id,taskId:t.id})}<input type="checkbox" aria-label={`完成 ${s.title}`} checked={s.done} onChange={()=>updateTask(t.id,x=>({...x,subs:x.subs.map(a=>a.id===s.id?{...a,done:!a.done}:a)}))}/><span>{s.title}</span><button onClick={()=>shift('sub',s.id,-1,t.id)} aria-label="子任务上移">↑</button><button onClick={()=>shift('sub',s.id,1,t.id)} aria-label="子任务下移">↓</button><button onClick={()=>setEditor({...t,subs:t.subs.map(a=>({...a}))})}>编辑</button></div>)}</div>}</div>; }
-  return <div className="dashboard-panel todo-panel wv-panel"><div className="wv-header"><div><h3>我的工作清单</h3><p>安排工作，掌握每一天的进度 </p></div><div className="wv-actions"><button title="刷新" aria-label="刷新工作清单" disabled={loading || saving} onClick={()=>void reload()}><RefreshCw size={17}/></button><button disabled={loading || !!error} onClick={()=>setCategoryEditor({id:uid(),name:'',color:'#8b6bdc'})}><FolderPlus size={16}/> 新增分类</button><button className="wv-primary" disabled={loading || !!error} onClick={newTask}><Plus size={16}/> 新增工作</button></div></div>
+  function saveTask() { if(!editor?.title.trim())return; setData(d=> { const exists=d.tasks.some(t=>t.id===editor.id); const saved=preview && !exists ? setPeople({...editor,title:editor.title.trim()},preview.actor,people) : editor; const outer=d.outer.filter(x=>x!==editor.id); if(!editor.category) { const old=d.outer.indexOf(editor.id); outer.splice(old<0?outer.length:Math.min(old,outer.length),0,editor.id); } return {...d,tasks:exists?d.tasks.map(t=>t.id===editor.id?saved:t):[...d.tasks,saved],outer}; }); setEditor(null); setNewSub(''); }
+  const newTask = () => { loadDirectory(); setPeopleDraft(emptyPeople); setEditor({id:uid(),title:'',category:null,date:'',priority:'普通',note:'',done:false,subs:[]}); };
+  function taskRow(t:Task) {
+    const isExpanded=expanded.includes(t.id);
+    const confirmThroughCollaboration = requiresConfirmation(t.collaboration);
+    const shared = Boolean(preview && t.collaboration && (confirmThroughCollaboration || t.collaboration.viewers.length));
+    const owned = !t.collaboration || t.collaboration.publisher === preview?.actor.id;
+    const editorForTask = () => { setEditor({...t,subs:t.subs.map(s=>({...s}))});setMenu(null); };
+    return <div className={'wv-task-wrap'+dropClass('task',t.id)} key={t.id} data-drop="task" data-id={t.id}><div className="wv-task">
+    {grip({type:'task',id:t.id})}{owned && !confirmThroughCollaboration && <input type="checkbox" aria-label={`完成 ${t.title}`} checked={t.done} disabled={t.done && Boolean(t.collaboration)} title={t.done && t.collaboration ? '已完成的协作工作不能重新打开' : undefined} onChange={()=>updateTask(t.id,x=>({...x,done:!x.done}))}/>}
+    {(!owned || confirmThroughCollaboration) && t.done && <Check size={16} className="wvc-done" aria-label="已完成"/>}<button className={'wv-task-name'+(t.done?' done':'')} onClick={shared ? () => toggleDetails(t) : editorForTask} aria-expanded={shared ? details.includes(t.id) : undefined}>{t.title}</button>
+    {!shared && t.note && <button className="wv-small-icon" aria-label="查看备注" onClick={()=>setEditor({...t,subs:t.subs.map(s=>({...s}))})}><MessageSquare size={15}/></button>}{t.date && <span className="wv-date">{t.date.slice(5)}</span>}{owned && t.subs.length>0 && <button className="wv-sub-toggle" onClick={()=>setExpanded(a=>isExpanded?a.filter(x=>x!==t.id):[...a,t.id])}>{t.subs.filter(s=>s.done).length}/{t.subs.length} {isExpanded?<ChevronDown size={15}/>:<ChevronRight size={15}/>}</button>}
+    <div className="wv-menu-wrap"><button className="wv-small-icon" aria-label={`${t.title} 更多操作`} onClick={()=>setMenu(menu===t.id?null:t.id)}><MoreHorizontal size={18}/></button>{menu===t.id && <div className="wv-menu"><button onClick={()=>{shift(t.category?'task':'outer',t.id,-1);setMenu(null);}}>上移</button><button onClick={()=>{shift(t.category?'task':'outer',t.id,1);setMenu(null);}}>下移</button><button onClick={()=>{moveTask(t.id,null);setMenu(null);}}>移为独立工作</button>{data.categories.filter(c=>c.id!==t.category).map(c=><button key={c.id} onClick={()=>{moveTask(t.id,c.id);setMenu(null);}}>移动至 {c.name}</button>)}{owned && <button onClick={editorForTask}>编辑</button>}
+    {preview && (!t.done && owned || t.collaboration && canManage(t.collaboration, preview.actor)) && <button onClick={()=>openAccess(t)}>分配与共享</button>}
+    {owned && !t.collaboration && <button className="wv-danger" onClick={()=>{setDeleteTask(t.id);setMenu(null);}}>删除</button>}</div>}</div></div>
+    {shared && preview && <SharedSummary task={t} preview={preview} open={details.includes(t.id)} toggle={() => toggleDetails(t)}/>}
+    {shared && details.includes(t.id) && collaborationDetails(t)}
+    {owned && isExpanded && <div className="wv-subs"><div className="wv-sub-heading">子任务 <span>{t.subs.filter(s=>s.done).length}/{t.subs.length} · {Math.round(t.subs.filter(s=>s.done).length/t.subs.length*100)}%</span></div><div className="wv-progress"><i style={{width:`${t.subs.filter(s=>s.done).length/t.subs.length*100}%`}}/></div>{t.subs.map(s=><div className={'wv-sub'+dropClass('sub',s.id)} key={s.id} data-drop="sub" data-id={s.id} data-task={t.id}>{grip({type:'sub',id:s.id,taskId:t.id})}<input type="checkbox" aria-label={`完成 ${s.title}`} checked={s.done} onChange={()=>updateTask(t.id,x=>({...x,subs:x.subs.map(a=>a.id===s.id?{...a,done:!a.done}:a)}))}/><span>{s.title}</span><button onClick={()=>shift('sub',s.id,-1,t.id)} aria-label="子任务上移">↑</button><button onClick={()=>shift('sub',s.id,1,t.id)} aria-label="子任务下移">↓</button><button onClick={()=>setEditor({...t,subs:t.subs.map(a=>({...a}))})}>编辑</button></div>)}</div>}</div>; }
+  const accessTask = tasks.find(task => task.id === access?.task);
+  const scopedTasks = access?.category ? tasks.filter(task => eligible(task, access.category!)) : [];
+  const selectedTask = tasks.find(task => task.id === detailDialog);
+  const confirmingTask = tasks.find(task => task.id === completion?.task);
+  const confirmingWork = confirmingTask?.collaboration;
+  const stillCurrent = completion && completion.reviewRevision === backend.collaborationVersion?.(completion.task) &&
+    confirmingWork?.assignments.some(item => item.employee === completion.item.employee &&
+      item.version === completion.item.version && item.progress === 100 && !item.confirmation);
+  return <div className={'dashboard-panel todo-panel wv-panel' + (preview ? ' wvc-enabled' : '')}><div className="wv-header"><div><h3>我的工作清单</h3><p>安排工作，掌握每一天的进度 </p></div><div className="wv-actions"><button title="刷新" aria-label="刷新工作清单" disabled={loading || saving} onClick={()=>void reload()}><RefreshCw size={17}/></button><button disabled={loading || !!error} onClick={()=>setCategoryEditor({id:uid(),name:'',color:'#8b6bdc'})}><FolderPlus size={16}/> 新增分类</button><button className="wv-primary" disabled={loading || !!error} onClick={newTask}><Plus size={16}/> 新增工作</button></div></div>
   {error && <p className="form-alert" role="alert">{error}</p>}
   {loading && <p className="wv-empty">正在读取工作清单...</p>}
   {saving && <p className="wv-empty" role="status">正在保存...</p>}
   <div className="wv-stats">
     <button type="button" className="wv-stat wv-stat-open" aria-pressed={filter==='open'} onClick={()=>setFilter('open')}><span className="wv-stat-icon" aria-hidden="true"><ClipboardList size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">待完成工作</span><div className="wv-stat-value"><strong>{counts.open}</strong><span>项</span></div></div></button>
     <button type="button" className="wv-stat wv-stat-category" aria-pressed={filter==='categories'} onClick={()=>setFilter('categories')}><span className="wv-stat-icon" aria-hidden="true"><Folder size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">工作分类</span><div className="wv-stat-value"><strong>{data.categories.length}</strong><span>个</span></div></div></button>
+    {preview && <button type="button" className="wv-stat wvc-stat-confirm" aria-pressed={filter==='confirm'} onClick={()=>setFilter('confirm')}><span className="wv-stat-icon" aria-hidden="true"><Clock size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">待我确认</span><div className="wv-stat-value"><strong>{confirmCount}</strong><span>项</span></div></div></button>}
     <button type="button" className="wv-stat wv-stat-completed" aria-pressed={filter==='completed'} onClick={()=>setFilter('completed')}><span className="wv-stat-icon" aria-hidden="true"><Check size={22}/></span><div className="wv-stat-content"><span className="wv-stat-label">已完成</span><div className="wv-stat-value"><strong>{counts.completed}</strong><span>项</span></div></div></button>
   </div>
   <div className="wv-filters">{([['open','待办'],['today','今天'],['overdue','逾期'],['categories','分类'],['completed','已完成']] as const).map(([id,label])=><button key={id} className={filter===id?'active':''} onClick={()=>setFilter(id)}>{label} <span>{counts[id]}</span></button>)}</div>
-  <div ref={listRef} className={'wv-list'+(dragging?' wv-is-dragging':'')} aria-busy={loading || saving} style={{pointerEvents:loading || !!error ? 'none' : undefined}}>{data.outer.map(id=> { const c=data.categories.find(x=>x.id===id); if(!c) { const t=tasks.find(x=>x.id===id); return filter!=='categories' && t && visible(t) ? <div key={id} className={'wv-independent'+dropClass('outer',id)} data-drop="outer" data-id={id}>{taskRow(t)}</div> : null; } const all=tasks.filter(t=>t.category===c.id), shown=all.filter(visible), done=all.filter(t=>t.done).length, percent=all.length?Math.round(done/all.length*100):0, isClosed=closed.includes(c.id); return <div className={'wv-category'+dropClass('outer',id)+dropClass('category',id)} key={id} data-drop="outer" data-id={id}><div className="wv-category-head" data-drop="category" data-id={id}>{grip({type:'outer',id})}<button className="wv-fold" aria-label={`${isClosed?'展开':'收起'} ${c.name}`} onClick={()=>setClosed(a=>isClosed?a.filter(x=>x!==id):[...a,id])}>{isClosed?<ChevronRight size={17}/>:<ChevronDown size={17}/>}</button><Folder size={21} fill={c.color} color={c.color}/><button className="wv-category-name" onClick={()=>setClosed(a=>isClosed?a.filter(x=>x!==id):[...a,id])}>{c.name}</button><span className="wv-count">{done}/{all.length}</span><div className="wv-progress"><i style={{width:`${percent}%`,background:c.color}}/></div><span className="wv-percent">{percent}%</span><div className="wv-menu-wrap"><button className="wv-small-icon" aria-label={`${c.name} 更多操作`} onClick={()=>setMenu(menu===id?null:id)}><MoreHorizontal size={18}/></button>{menu===id && <div className="wv-menu"><button onClick={()=>{shift('outer',id,-1);setMenu(null);}}>上移</button><button onClick={()=>{shift('outer',id,1);setMenu(null);}}>下移</button><button onClick={()=>{setCategoryEditor({...c});setMenu(null);}}>编辑分类</button><button className="wv-danger" onClick={()=>{if(window.confirm(`删除「${c.name}」？内部工作会保留为独立工作。`)) setData(d=>({...d,categories:d.categories.filter(x=>x.id!==id),tasks:d.tasks.map(t=>t.category===id?{...t,category:null}:t),outer:d.outer.flatMap(x=>x===id?d.tasks.filter(t=>t.category===id).map(t=>t.id):[x])}));setMenu(null);}}>删除分类</button></div>}</div></div>{!isClosed && <div className={'wv-category-body'+dropClass('category',id)}>{shown.length?shown.map(taskRow):<div className="wv-empty">{all.length?'此筛选下暂无工作':'暂无工作，可拖动工作到此分类'}</div>}</div>}</div>; })}<div className={'wv-unassigned'+(dragging?' visible':'')+dropClass('unassigned','')} data-drop="unassigned">拖放到这里，移为独立工作</div></div>
+  {preview && <div className="wvc-toolbar">
+    <select aria-label="工作类型" value={typeFilter} onChange={event => { setTypeFilter(event.target.value as WorkType); if (filter === 'confirm') setFilter('open'); }}>
+      {workTypes.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+    </select>
+    <button className="wvc-button" onClick={() => setOverview(true)}><Users size={16}/> 员工进度总览</button>
+  </div>}
+  <div ref={listRef} className={'wv-list'+(dragging?' wv-is-dragging':'')} aria-busy={loading || saving} style={{pointerEvents:loading || !!error ? 'none' : undefined}}>{data.outer.map(id=> { const c=data.categories.find(x=>x.id===id); if(!c) { const t=tasks.find(x=>x.id===id); return filter!=='categories' && t && visible(t) ? <div key={id} className={'wv-independent'+dropClass('outer',id)} data-drop="outer" data-id={id}>{taskRow(t)}</div> : null; } const all=tasks.filter(t=>t.category===c.id), shown=all.filter(visible), done=all.filter(t=>t.done).length, percent=all.length?Math.round(done/all.length*100):0, isClosed=closed.includes(c.id); return <div className={'wv-category'+dropClass('outer',id)+dropClass('category',id)} key={id} data-drop="outer" data-id={id}><div className="wv-category-head" data-drop="category" data-id={id}>{grip({type:'outer',id})}<button className="wv-fold" aria-label={`${isClosed?'展开':'收起'} ${c.name}`} onClick={()=>setClosed(a=>isClosed?a.filter(x=>x!==id):[...a,id])}>{isClosed?<ChevronRight size={17}/>:<ChevronDown size={17}/>}</button><Folder size={21} fill={c.color} color={c.color}/><button className="wv-category-name" onClick={()=>setClosed(a=>isClosed?a.filter(x=>x!==id):[...a,id])}>{c.name}</button><span className="wv-count">{done}/{all.length}</span><div className="wv-progress"><i style={{width:`${percent}%`,background:c.color}}/></div><span className="wv-percent">{percent}%</span><div className="wv-menu-wrap"><button className="wv-small-icon" aria-label={`${c.name} 更多操作`} onClick={()=>setMenu(menu===id?null:id)}><MoreHorizontal size={18}/></button>{menu===id && <div className="wv-menu"><button onClick={()=>{shift('outer',id,-1);setMenu(null);}}>上移</button><button onClick={()=>{shift('outer',id,1);setMenu(null);}}>下移</button>{preview && c.id !== inbox && <button onClick={()=>openAccess(undefined,c.id)}>共享分类</button>}{c.id !== inbox && <><button onClick={()=>{setCategoryEditor({...c});setMenu(null);}}>编辑分类</button><button className="wv-danger" onClick={()=>{if(window.confirm(`删除「${c.name}」？内部工作会保留为独立工作。`)) setData(d=>({...d,categories:d.categories.filter(x=>x.id!==id),tasks:d.tasks.map(t=>t.category===id?{...t,category:null}:t),outer:d.outer.flatMap(x=>x===id?d.tasks.filter(t=>t.category===id).map(t=>t.id):[x])}));setMenu(null);}}>删除分类</button></>}</div>}</div></div>{!isClosed && <div className={'wv-category-body'+dropClass('category',id)}>{shown.length?shown.map(taskRow):<div className="wv-empty">{all.length?'此筛选下暂无工作':'暂无工作，可拖动工作到此分类'}</div>}</div>}</div>; })}<div className={'wv-unassigned'+(dragging?' visible':'')+dropClass('unassigned','')} data-drop="unassigned">拖放到这里，移为独立工作</div></div>
   {ghost && <div className="wv-drag-ghost" style={{left:ghost.x+12,top:ghost.y+12}}>{ghost.label}</div>}
-  {editor && <div className="wv-overlay" onClick={()=>setEditor(null)}><section className="wv-dialog" onClick={e=>e.stopPropagation()}><header><h3>{tasks.some(t=>t.id===editor.id)?'工作详情':'新增工作'}</h3><button onClick={()=>setEditor(null)} aria-label="关闭"><X/></button></header><div className="wv-dialog-body"><label>工作名称 <b>*</b><input autoFocus value={editor.title} onChange={e=>setEditor({...editor,title:e.target.value})} placeholder="输入工作名称"/></label><label>所属分类<select value={editor.category||''} onChange={e=>setEditor({...editor,category:e.target.value||null})}><option value="">独立工作</option>{data.categories.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label><div className="wv-form-row"><label>截止日期<input type="date" value={editor.date} onChange={e=>setEditor({...editor,date:e.target.value})}/></label><label>优先级<select value={editor.priority} onChange={e=>setEditor({...editor,priority:e.target.value})}><option>普通</option><option>高</option><option>低</option></select></label></div><label>备注<textarea rows={3} value={editor.note} onChange={e=>setEditor({...editor,note:e.target.value})} placeholder="添加备注（选填）"/></label><div className="wv-edit-subs"><strong>子任务</strong>{editor.subs.map((s,i)=><div key={s.id}><input type="checkbox" checked={s.done} onChange={()=>setEditor({...editor,subs:editor.subs.map(x=>x.id===s.id?{...x,done:!x.done}:x)})}/><input value={s.title} aria-label="子任务名称" onChange={e=>setEditor({...editor,subs:editor.subs.map(x=>x.id===s.id?{...x,title:e.target.value}:x)})}/><button onClick={()=>setEditor({...editor,subs:reorder(editor.subs,i,Math.max(0,i-1))})}>↑</button><button onClick={()=>setEditor({...editor,subs:reorder(editor.subs,i,Math.min(editor.subs.length-1,i+1))})}>↓</button><button onClick={()=>setEditor({...editor,subs:editor.subs.filter(x=>x.id!==s.id)})}>×</button></div>)}<div><input placeholder="添加子任务" value={newSub} onChange={e=>setNewSub(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault(); if(newSub.trim()){setEditor({...editor,subs:[...editor.subs,{id:uid(),title:newSub.trim(),done:false}]});setNewSub('');}}}}/><button onClick={()=>{if(newSub.trim()){setEditor({...editor,subs:[...editor.subs,{id:uid(),title:newSub.trim(),done:false}]});setNewSub('');}}}>添加</button></div></div></div><footer><button onClick={()=>setEditor(null)}>取消</button><button className="wv-primary" disabled={!editor.title.trim()} onClick={saveTask}>保存</button></footer></section></div>}
+  {editor && <div className="wv-overlay" onClick={()=>setEditor(null)}><section className="wv-dialog" onClick={e=>e.stopPropagation()}><header><h3>{tasks.some(t=>t.id===editor.id)?'工作详情':'新增工作'}</h3><button onClick={()=>setEditor(null)} aria-label="关闭"><X/></button></header><div className="wv-dialog-body"><label>工作名称 <b>*</b><input autoFocus value={editor.title} onChange={e=>setEditor({...editor,title:e.target.value})} placeholder="输入工作名称"/></label><label>所属分类<select value={editor.category||''} onChange={e=>setEditor({...editor,category:e.target.value||null})}><option value="">独立工作</option>{data.categories.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label><div className="wv-form-row"><label>截止日期<input type="date" value={editor.date} onChange={e=>setEditor({...editor,date:e.target.value})}/></label><label>优先级<select value={editor.priority} onChange={e=>setEditor({...editor,priority:e.target.value})}><option>普通</option><option>高</option><option>低</option></select></label></div><label>备注<textarea rows={3} value={editor.note} onChange={e=>setEditor({...editor,note:e.target.value})} placeholder="添加备注（选填）"/></label>{preview && !tasks.some(t=>t.id===editor.id) && <><PeoplePicker people={people} change={setPeopleDraft} employees={pickerEmployees} publisher={preview.actor.id}/>{directoryError && <button className="wvc-button" type="button" onClick={loadDirectory}>{directoryError}</button>}</>}<div className="wv-edit-subs"><strong>子任务</strong>{editor.subs.map((s,i)=><div key={s.id}><input type="checkbox" checked={s.done} onChange={()=>setEditor({...editor,subs:editor.subs.map(x=>x.id===s.id?{...x,done:!x.done}:x)})}/><input value={s.title} aria-label="子任务名称" onChange={e=>setEditor({...editor,subs:editor.subs.map(x=>x.id===s.id?{...x,title:e.target.value}:x)})}/><button onClick={()=>setEditor({...editor,subs:reorder(editor.subs,i,Math.max(0,i-1))})}>↑</button><button onClick={()=>setEditor({...editor,subs:reorder(editor.subs,i,Math.min(editor.subs.length-1,i+1))})}>↓</button><button onClick={()=>setEditor({...editor,subs:editor.subs.filter(x=>x.id!==s.id)})}>×</button></div>)}<div><input placeholder="添加子任务" value={newSub} onChange={e=>setNewSub(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault(); if(newSub.trim()){setEditor({...editor,subs:[...editor.subs,{id:uid(),title:newSub.trim(),done:false}]});setNewSub('');}}}}/><button onClick={()=>{if(newSub.trim()){setEditor({...editor,subs:[...editor.subs,{id:uid(),title:newSub.trim(),done:false}]});setNewSub('');}}}>添加</button></div></div></div><footer><button onClick={()=>setEditor(null)}>取消</button><button className="wv-primary" disabled={!editor.title.trim()} onClick={saveTask}>保存</button></footer></section></div>}
   {categoryEditor && <div className="wv-overlay" onClick={()=>setCategoryEditor(null)}><section className="wv-dialog wv-dialog-small" onClick={e=>e.stopPropagation()}><header><h3>编辑分类</h3><button onClick={()=>setCategoryEditor(null)} aria-label="关闭"><X/></button></header><div className="wv-dialog-body"><label>分类名称<input autoFocus value={categoryEditor.name} onChange={e=>setCategoryEditor({...categoryEditor,name:e.target.value})}/></label><label>分类颜色<input type="color" value={categoryEditor.color} onChange={e=>setCategoryEditor({...categoryEditor,color:e.target.value})}/></label></div><footer><button onClick={()=>setCategoryEditor(null)}>取消</button><button className="wv-primary" disabled={!categoryEditor.name.trim()} onClick={()=>{setData(d=>{const exists=d.categories.some(c=>c.id===categoryEditor.id);return {...d,categories:exists?d.categories.map(c=>c.id===categoryEditor.id?categoryEditor:c):[...d.categories,categoryEditor],outer:exists?d.outer:[...d.outer,categoryEditor.id]};});setCategoryEditor(null);}}>保存</button></footer></section></div>}
   {deleteTask && <div className="wv-overlay"><section className="wv-dialog wv-dialog-small"><header><h3>删除工作</h3></header><div className="wv-dialog-body">确定删除「{tasks.find(t=>t.id===deleteTask)?.title}」及其子任务吗？</div><footer><button onClick={()=>setDeleteTask(null)}>取消</button><button className="wv-primary" onClick={()=>{setData(d=>({...d,tasks:d.tasks.filter(t=>t.id!==deleteTask),outer:d.outer.filter(id=>id!==deleteTask)}));setDeleteTask(null);}}>确定删除</button></footer></section></div>}
+  {preview && access && <WorkDialog title={access.category ? access.review ? '确认分类共享范围' : '共享分类' : '分配与共享'} close={() => setAccess(null)}
+    footer={<><button onClick={() => access.review ? setAccess({ ...access, review: false }) : setAccess(null)}>{access.review ? '返回' : '取消'}</button>
+      <button className="wv-primary" disabled={saving || Boolean(access.category && (!access.selected.length || !people.viewers.length))}
+        onClick={() => access.category && !access.review ? setAccess({ ...access, review: true }) : saveAccess()}>{access.category ? access.review ? '确认共享' : '预览共享范围' : '保存'}</button></>}>
+    {accessTask && <strong>{accessTask.title}</strong>}
+    {access.category && (access.review ? <div className="wvc-scope"><strong>将共享 {access.selected.length} 项工作</strong>
+      <ul>{scopedTasks.filter(task => access.selected.includes(task.id)).map(task => <li key={task.id}>{task.title}</li>)}</ul>
+      <strong>共享给 {people.viewers.map(id => employeeName(pickerEmployees, id)).join('、')}</strong>
+      <p>查阅权限仅覆盖上面选定的工作。</p></div> : <fieldset className="wvc-picker"><legend>选择要共享的工作</legend><div>
+      {scopedTasks.map(task => <label key={task.id}><input type="checkbox" checked={access.selected.includes(task.id)} onChange={event =>
+        setAccess({ ...access, selected: event.target.checked ? [...access.selected, task.id] : access.selected.filter(id => id !== task.id) })}/>{task.title}</label>)}
+      {!scopedTasks.length && <p>此分类暂无可共享的未完成工作。</p>}</div></fieldset>)}
+    {!access.review && <PeoplePicker people={people} change={value => { setPeopleDraft(value); setAccessError(''); }} employees={pickerEmployees} publisher={accessTask?.collaboration?.publisher ?? preview.actor.id}
+      confirmed={accessTask?.collaboration?.assignments.filter(item => item.confirmation).map(item => item.employee)}
+      viewersOnly={Boolean(access.category)} assignmentsClosed={accessTask?.done}/>}
+    {accessError && <p className="form-alert" role="alert">{accessError}</p>}
+    {directoryError && <button className="wvc-button" onClick={loadDirectory}>{directoryError}</button>}
+  </WorkDialog>}
+  {preview && overview && <StaffOverview data={data} preview={preview} close={() => setOverview(false)} showTask={task => {
+    setOverview(false); setDetailDialog(task.id); markRead(task);
+  }}/>}
+  {preview && selectedTask && !completion && <WorkDialog title={selectedTask.title} close={() => setDetailDialog(null)}>{collaborationDetails(selectedTask)}</WorkDialog>}
+  {preview && completion && <WorkDialog title="确认完成" close={() => setCompletion(null)} footer={<>
+    <button onClick={() => setCompletion(null)}>取消</button><button className="wv-primary" disabled={!stillCurrent || saving || loading || !!error} onClick={() => {
+      updateTask(completion.task, task => addFeedback(task, preview.actor, completion.item.employee, '', undefined, completion.item.version),
+        { confirmationRevision: completion.reviewRevision });
+      setCompletion(null);
+    }}>确认此负责人完成</button></>}>
+    <strong>{confirmingTask?.title}</strong>
+    <div>{employeeName(preview.employees, completion.item.employee)} · {completion.item.progress}% · {assignmentStatus(completion.item)}</div>
+    {completion.item.latest && <div className="wvc-review-note"><strong>负责人记录中的最新反馈</strong><p>{completion.item.latest.note || '更新进度至 100%'}</p>
+      <small>{completion.item.latest.authorName ?? employeeName(preview.employees, completion.item.latest.author)} · {formatTime(completion.item.latest.at)}</small></div>}
+    {confirmingWork?.latest && confirmingWork.latest.id !== completion.item.latest?.id && <div className="wvc-review-note"><strong>整项工作的最新反馈</strong>
+      <p>{confirmingWork.latest.note || '更新了进度'}</p><small>{confirmingWork.latest.authorName ?? employeeName(preview.employees, confirmingWork.latest.author)} · {formatTime(confirmingWork.latest.at)}</small></div>}
+    {!stillCurrent && <p role="alert">进度或反馈已更新，请重新查看后确认。</p>}
+  </WorkDialog>}
   </div>;
 }
 

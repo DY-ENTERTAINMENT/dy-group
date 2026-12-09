@@ -41,7 +41,7 @@ export const todoService = {
     const userId = await getCurrentUserId();
     const dueDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const today = new Date(`${dueDate}T00:00:00Z`);
-    const recurringItems = await this.getMyRecurringTodos();
+    const recurringItems = await loadRecurringTodos(userId);
     const dueItems = recurringItems.filter((item) => isRecurringTodoDue(item, today));
 
     if (dueItems.length === 0) {
@@ -140,18 +140,7 @@ export const todoService = {
   },
 
   async getMyRecurringTodos() {
-    const userId = await getCurrentUserId();
-    const { data, error } = await supabase
-      .from('recurring_todo_items')
-      .select('*')
-      .eq('profile_id', userId)
-      .eq('is_active', true);
-
-    if (error) {
-      throw error;
-    }
-
-    return sortRecurringTodos((data ?? []) as RecurringTodoItem[]);
+    return loadRecurringTodos(await getCurrentUserId());
   },
 
   async createRecurringTodo(values: RecurringTodoPayload) {
@@ -260,6 +249,16 @@ function getRecurringSortOrder(item: RecurringTodoItem) {
   if (item.frequency === 'monthly') return 40 + (item.monthly_day ?? 1);
   if (item.frequency === 'month_end') return 80;
   return 90;
+}
+
+async function loadRecurringTodos(userId: string) {
+  const { data, error } = await supabase
+    .from('recurring_todo_items')
+    .select('*')
+    .eq('profile_id', userId)
+    .eq('is_active', true);
+  if (error) throw error;
+  return sortRecurringTodos((data ?? []) as RecurringTodoItem[]);
 }
 
 async function getCurrentUserId() {
