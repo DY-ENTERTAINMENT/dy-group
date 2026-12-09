@@ -94,6 +94,8 @@ type EmployeeRowWithRelations = Pick<
 };
 
 const ATTENDANCE_RECORDS_PAGE_SIZE = 1000;
+const STATISTICS_ATTENDANCE_PAGE_SIZE = 500;
+const STATISTICS_EMPLOYEE_BATCH_SIZE = 25;
 type ExactCount = { count: 'exact' };
 type PeriodQueryResult<Row> = { data: Row[] | null; error: { message: string } | null };
 type CountedPeriodQuery<Row> = PromiseLike<PeriodQueryResult<Row> & { count: number | null }> & {
@@ -173,6 +175,7 @@ export const attendanceManagementService = {
       .order('full_name', { ascending: true });
 
     const scopedEmployeesQuery = regionId ? employeesQuery.eq('region_id', regionId) : employeesQuery;
+    const employees = Promise.resolve(readRows('员工名单', scopedEmployeesQuery, (row) => row.id, ['id']));
 
     const [yearText, monthText] = month.split('-');
     let publicHolidaysQuery = supabase
@@ -213,9 +216,12 @@ export const attendanceManagementService = {
       effectiveReplacementWorkChangesResult,
       regionsResult,
     ] = await Promise.all([
-      readRows('员工名单', scopedEmployeesQuery, (row) => row.id, ['id']),
+      employees,
       verifyCompleteness
-        ? readRows('原始打卡', attendanceRecordsQuery(range, countOptions), (row) => row.id).then((result) => result.data ?? [])
+        ? employees.then(({ data }) => fetchStatisticsAttendanceRecords(
+            range,
+            (data ?? []).filter((employee) => shouldShowEmployeeForPeriod(employee, range.startDate)).map((employee) => employee.id),
+          ))
         : fetchAttendanceRecordsByPeriod(range),
       readRows('打卡恢复', clockOutRecoveriesQuery(range, countOptions), (row) => row.attendance_record_id, ['attendance_record_id']),
       readRows('普通请假', supabase
@@ -401,7 +407,10 @@ function mapEmployeeRow(row: EmployeeRowWithRelations): AttendanceEmployee {
   };
 }
 
-function shouldShowEmployeeForPeriod(employee: AttendanceEmployee, startDate: string) {
+function shouldShowEmployeeForPeriod(
+  employee: Pick<AttendanceEmployee, 'status' | 'employment_end_date'>,
+  startDate: string,
+) {
   if (employee.status === 'active' || employee.status === 'probation') {
     return true;
   }
@@ -421,6 +430,37 @@ function attendanceRecordsQuery(range: AttendancePeriodRange, countOptions?: Exa
     .lt('punched_at', range.endIso)
     .order('punched_at', { ascending: true })
     .order('id', { ascending: true });
+}
+
+async function fetchStatisticsAttendanceRecords(
+  range: AttendancePeriodRange,
+  employeeIds: string[],
+): Promise<AttendanceRecord[]> {
+  const records: AttendanceRecord[] = [];
+  const recordIds = new Set<string>();
+  // The RLS-scoped roster already reflects the selected region, including all visible employees when it is empty.
+  for (let start = 0; start < employeeIds.length; start += STATISTICS_EMPLOYEE_BATCH_SIZE) {
+    const batch = employeeIds.slice(start, start + STATISTICS_EMPLOYEE_BATCH_SIZE);
+    const batchIds = new Set(batch);
+    const query = attendanceRecordsQuery(range, { count: 'exact' }).in('employee_id', batch);
+    const { data } = await readCountedRows<AttendanceRecord>('原始打卡', (row) => row.id, (offset) =>
+      query.range(offset, offset + STATISTICS_ATTENDANCE_PAGE_SIZE - 1),
+    );
+
+    for (const record of data) {
+      if (!record.employee_id || !batchIds.has(record.employee_id) || recordIds.has(record.id)) {
+        throw new Error('原始打卡未核验，无法加载考勤统计。分批返回范围外或重复记录。');
+      }
+      recordIds.add(record.id);
+      records.push(record);
+    }
+  }
+
+  // Merge the disjoint batches in the same order as the original PostgREST query.
+  return records.sort((left, right) => {
+    if (left.punched_at === right.punched_at) return left.id.localeCompare(right.id);
+    return left.punched_at < right.punched_at ? -1 : 1;
+  });
 }
 
 async function fetchAttendanceRecordsByPeriod(range: AttendancePeriodRange): Promise<AttendanceRecord[]> {
