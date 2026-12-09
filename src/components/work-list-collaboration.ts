@@ -57,7 +57,18 @@ export const permitted = (work: Collaboration, actor: Employee) => actor.admin |
 export const canManage = (work: Collaboration, actor: Employee) => actor.admin || actor.id === work.publisher;
 export const readyFor = (task: Task, actor: Employee) => task.collaboration?.publisher === actor.id
   ? task.collaboration.assignments.filter(item => item.progress === 100 && !item.confirmation).length : 0;
-export const isUnread = (work: Collaboration, actor: Employee) => Boolean(work.latest && work.latest.author !== actor.id && work.latest.id !== work.seen);
+export const isUnread = (work: Collaboration, actor: Employee) => Boolean(
+  work.latest && work.latest.author !== actor.id && followsReadCursor(work.latest.id, work.seen),
+);
+export function followsReadCursor(event: string, seen?: string) {
+  if (event === seen) return false;
+  return !seen || !/^\d+$/.test(event) || !/^\d+$/.test(seen) || BigInt(event) > BigInt(seen);
+}
+
+export const discussionClosed = (task: Task) => task.collaboration?.assignments.length
+  ? task.collaboration.assignments.every(item => item.confirmation) : task.done;
+export const canDiscuss = (work: Collaboration, actor: Employee) => work.publisher === actor.id ||
+  work.assignments.some(item => item.employee === actor.id && item.canView !== false);
 
 export function setPeople(task: Task, actor: Employee, people: People): Task {
   const previous = task.collaboration;
@@ -83,12 +94,11 @@ export function setPeople(task: Task, actor: Employee, people: People): Task {
 export function addFeedback(task: Task, actor: Employee, recipient: string | null, note: string, progress?: Progress, confirmVersion?: number): Task {
   const work = task.collaboration;
   const assignment = work?.assignments.find(item => item.employee === recipient);
-  if (!work || !permitted(work, actor) || (recipient && !assignment) || assignment?.confirmation) return task;
-  const closed = work.assignments.length ? work.assignments.every(item => item.confirmation) : task.done;
-  if (closed || (!work.assignments.length && !work.viewers.length)) return task;
+  if (!work || discussionClosed(task) || (recipient && !assignment) || assignment?.confirmation) return task;
   const confirming = confirmVersion !== undefined;
   if (confirming && (actor.id !== work.publisher || assignment?.progress !== 100 || assignment.version !== confirmVersion)) return task;
-  if (progress !== undefined && (assignment?.employee !== actor.id || !progressOptions.includes(progress))) return task;
+  if (!confirming && (!canDiscuss(work, actor) || (progress === undefined && recipient !== null))) return task;
+  if (progress !== undefined && (assignment?.employee !== actor.id || assignment.canView === false || !progressOptions.includes(progress))) return task;
   if (!confirming && !note.trim() && (progress === undefined || progress === assignment?.progress)) return task;
   const event: Feedback = {
     id: crypto.randomUUID(), author: actor.id, assignee: recipient, at: new Date().toISOString(), note: note.trim(),
@@ -100,10 +110,9 @@ export function addFeedback(task: Task, actor: Employee, recipient: string | nul
     latest: confirming ? item.latest : event,
     confirmation: confirming ? { by: actor.id, at: event.at } : undefined,
   } : !recipient && !item.confirmation ? { ...item, version: item.version + 1 } : item);
-  const done = work.publisher === actor.id ? assignments.every(item => item.confirmation) && assignments.length > 0 :
-    Boolean(assignments.find(item => item.employee === actor.id)?.confirmation) || (assignments.length > 0 && assignments.every(item => item.confirmation));
+  const done = task.done || (assignments.length > 0 && assignments.every(item => item.confirmation));
   return { ...task, done, collaboration: { ...work, assignments, count: work.count + 1,
-    latest: confirming ? work.latest : event, confirmed: confirming ? event : work.confirmed, seen: event.id } };
+    latest: event, confirmed: confirming ? event : work.confirmed } };
 }
 
 export const formatTime = (value: string) => new Intl.DateTimeFormat('zh-CN', {

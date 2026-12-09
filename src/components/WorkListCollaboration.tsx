@@ -1,12 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, MessageSquare, Search, Share2, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, MessageSquare, Search, Send, Share2, X } from 'lucide-react';
 import {
-  assignmentStatus, employeeName, formatTime, isUnread, progressOptions, requiresConfirmation,
+  assignmentStatus, canDiscuss, discussionClosed, employeeName, formatTime, isUnread, progressOptions, requiresConfirmation,
   type Assignment, type CollaborationPreview, type Data, type Employee, type Feedback, type People, type Progress, type Task,
 } from './work-list-collaboration';
 
-export function WorkDialog({ title, close, children, footer, wide }: {
-  title: string; close: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean;
+export function WorkDialog({ title, close, children, footer, wide, discussion }: {
+  title: string; close: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; discussion?: boolean;
 }) {
   useEffect(() => {
     const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
@@ -14,7 +14,7 @@ export function WorkDialog({ title, close, children, footer, wide }: {
     return () => window.removeEventListener('keydown', dismiss);
   }, [close]);
   return <div className="wv-overlay" onClick={close}>
-    <section className={'wv-dialog wvc-dialog' + (wide ? ' wvc-dialog-wide' : '')} role="dialog" aria-modal="true" aria-label={title} onClick={event => event.stopPropagation()}>
+    <section className={'wv-dialog wvc-dialog' + (wide ? ' wvc-dialog-wide' : '') + (discussion ? ' wvc-discussion-dialog' : '')} role="dialog" aria-modal="true" aria-label={title} onClick={event => event.stopPropagation()}>
       <header><h3>{title}</h3><button autoFocus onClick={close} aria-label="关闭"><X size={20}/></button></header>
       <div className="wv-dialog-body">{children}</div>
       {footer && <footer>{footer}</footer>}
@@ -38,7 +38,7 @@ export function PeoplePicker({ people, change, employees, publisher, confirmed =
     const candidates = options.filter(person => person.id !== publisher && !confirmed.includes(person.id));
     const isDisabled = (id: string) => people[other].includes(id) || !known.has(id) && !people[key].includes(id);
     if (searchable) return <SearchablePeopleGroup title={title}
-      hint={key === 'assignees' ? '负责人可更新个人工作进度及提交反馈。' : '可查看工作进度及留言，无需负责完成工作。'}
+      hint={key === 'assignees' ? '可更新个人进度并参与项目讨论。' : '可查看工作进度和讨论记录。'}
       kind={key} candidates={candidates} selected={people[key]} disabled={key === 'assignees' && assignmentsClosed}
       isDisabled={isDisabled} toggle={id => toggle(key, id)}/>;
     return <fieldset className="wvc-picker" disabled={key === 'assignees' && assignmentsClosed}><legend>{title}</legend><div>
@@ -135,12 +135,12 @@ function SearchablePeopleGroup({ title, hint, kind, candidates, selected, disabl
 
 function FeedbackLine({ feedback, preview }: { feedback: Feedback; preview: CollaborationPreview }) {
   return <div className="wvc-feedback">
-    {feedback.note && <p>{feedback.note}</p>}
+    <p>{feedback.note || eventLabel(feedback, preview)}</p>
     <small>{feedback.authorName ?? employeeName(preview.employees, feedback.author)} · {formatTime(feedback.at)}</small>
   </div>;
 }
 
-export function SharedSummary({ task, preview, toggle, open }: { task: Task; preview: CollaborationPreview; toggle: () => void; open: boolean }) {
+export function SharedSummary({ task, preview, open }: { task: Task; preview: CollaborationPreview; open: () => void }) {
   const work = task.collaboration!;
   const assignments = work.assignments;
   const confirmed = assignments.filter(item => item.confirmation).length;
@@ -155,83 +155,133 @@ export function SharedSummary({ task, preview, toggle, open }: { task: Task; pre
       <span>{assignments.length > 1 ? `${assignments.length} 位负责人` : assignments[0] ? employeeName(preview.employees, assignments[0].employee) : requiresConfirmation(work) ? '暂无负责人' : '共享查阅'}</span>
       {assignments.length > 0 && <><div className="wv-progress" role="progressbar" aria-label="工作进度" aria-valuenow={percent}><i style={{ width: `${percent}%` }}/></div><strong>{percent}%</strong></>}
       <span className="wvc-state" data-state={state}>{state}</span>
-      <button type="button" className="wv-small-icon wvc-comments" aria-label="查看工作反馈" aria-expanded={open} onClick={toggle}>
-        <MessageSquare size={15}/>{work.count}{isUnread(work, preview.actor) && <i aria-label="有未读反馈"/>}
+      <button type="button" className="wv-small-icon wvc-comments" aria-label={`打开项目讨论，${work.count} 条记录${isUnread(work, preview.actor) ? '，有未读消息' : ''}`} aria-haspopup="dialog" onClick={open}>
+        <MessageSquare size={15}/>{work.count}{isUnread(work, preview.actor) && <i aria-hidden="true"/>}
       </button>
     </div>
     {work.latest && <FeedbackLine feedback={work.latest} preview={preview}/>}
   </div>;
 }
 
-export function WorkDetails({ task, preview, submit, confirm, saving }: {
+function eventLabel(event: Feedback, preview: CollaborationPreview) {
+  if (event.kind === 'confirmed') {
+    return `已确认 ${employeeName(preview.employees, event.assignee ?? '')} 完成工作`;
+  }
+  if (event.kind === 'progress') return `更新个人进度 · ${event.before}% → ${event.after}%`;
+  return '';
+}
+
+export function WorkDetails({ task, preview, submit, confirm, saving, read, saveError, refresh }: {
   task: Task; preview: CollaborationPreview;
-  submit: (recipient: string | null, note: string, progress?: Progress) => void;
+  submit: (note: string, progress?: Progress) => Promise<boolean>;
   confirm: (item: Assignment) => void;
   saving: boolean;
+  read: (event: string) => void;
+  saveError: string;
+  refresh: () => void;
 }) {
   const work = task.collaboration!;
   const [thread, setThread] = useState<Feedback[] | null>(null);
-  const loadedCount = useRef<number | null>(null);
-  const [showHistory, setShowHistory] = useState(false);
   const [historyError, setHistoryError] = useState(false);
-  const mine = work.assignments.find(item => item.employee === preview.actor.id);
-  const [target, setTarget] = useState(mine && !mine.confirmation ? mine.employee : '');
+  const [retry, setRetry] = useState(0);
   const [note, setNote] = useState('');
   const [progress, setProgress] = useState<Progress | null>(null);
-  const closed = work.assignments.length ? work.assignments.every(item => item.confirmation) : task.done;
-  const currentTarget = work.assignments.some(item => item.employee === target && !item.confirmation) ? target : '';
-  const recipient = work.assignments.find(item => item.employee === currentTarget) ?? null;
-  const canWrite = Boolean(work.publisher === preview.actor.id || mine || work.viewers.includes(preview.actor.id));
+  const loaded = useRef('');
+  const log = useRef<HTMLOListElement>(null);
+  const atBottom = useRef(true);
+  const eventVersion = `${work.count}:${work.latest?.id ?? ''}:${retry}`;
+  const loadHistory = preview.history;
+  const mine = work.assignments.find(item => item.employee === preview.actor.id && item.canView !== false);
+  const closed = discussionClosed(task);
+  const canWrite = !closed && canDiscuss(work, preview.actor);
+  const canUpdateProgress = canWrite && mine && !mine.confirmation;
+  const updatedProgress = canUpdateProgress && progress !== null && progress !== mine.progress ? progress : undefined;
+  const disabled = saving || historyError || !thread;
+
   useEffect(() => {
-    if (!showHistory || saving || loadedCount.current === work.count) return;
+    if (saving || loaded.current === eventVersion) return;
     let cancelled = false;
-    void preview.history(task.id).then(events => {
-      if (!cancelled) {
-        loadedCount.current = work.count;
-        setThread(events);
-      }
-    }).catch(() => { if (!cancelled) setHistoryError(true); });
+    void loadHistory(task.id).then(events => {
+      if (cancelled) return;
+      loaded.current = eventVersion;
+      setHistoryError(false);
+      setThread([...events].reverse());
+    }).catch(() => {
+      if (cancelled) return;
+      setThread(null);
+      setHistoryError(true);
+    });
     return () => { cancelled = true; };
-  }, [showHistory, preview, task.id, work.count, saving]);
-  return <div className="wvc-details">
-    <div className="wvc-attribution">发布人 {employeeName(preview.employees, work.publisher)}
-      {work.viewers.length > 0 && <> · 共享查阅 {work.viewers.map(id => employeeName(preview.employees, id)).join('、')}</>}
-    </div>
-    {task.note && <p className="wvc-task-note">{task.note}</p>}
-    {!task.done && requiresConfirmation(work) && !work.assignments.length && <p className="wvc-task-note">取消分配不会完成工作。请分配负责人，再由发布人确认。</p>}
-    {work.assignments.map(item => <div className="wvc-assignment" key={item.employee}>
-      <div><strong>{employeeName(preview.employees, item.employee)}</strong> · {item.progress}% · {assignmentStatus(item)}</div>
-      {item.latest && <FeedbackLine feedback={item.latest} preview={preview}/>}
-      {item.confirmation && <small>{employeeName(preview.employees, item.confirmation.by)} · {formatTime(item.confirmation.at)} 确认{item.canView === false && ' · 查阅已撤销'}</small>}
-      {work.publisher === preview.actor.id && item.progress === 100 && !item.confirmation && <button className="wvc-button" disabled={saving} onClick={() => confirm(item)}>确认完成</button>}
-    </div>)}
-    {!closed && canWrite && <form className="wvc-form" onSubmit={event => {
-      event.preventDefault();
-      submit(recipient?.employee ?? null, note, recipient === mine ? progress ?? undefined : undefined);
-      setNote(''); setProgress(null);
-    }}>
-      <div className="wvc-form-selects">
-        <label>反馈对象<select value={currentTarget} onChange={event => { setTarget(event.target.value); setProgress(null); }}>
-          <option value="">整项工作</option>
-          {work.assignments.filter(item => !item.confirmation).map(item => <option key={item.employee} value={item.employee}>{employeeName(preview.employees, item.employee)}{item === mine ? '（我）' : ''}</option>)}
-        </select></label>
-        {recipient && recipient === mine && <label>我的进度<select value={progress ?? mine.progress} onChange={event => setProgress(Number(event.target.value) as Progress)}>
-          {progressOptions.map(value => <option key={value} value={value}>{value}% · {assignmentStatus({ ...mine, progress: value })}</option>)}
-        </select></label>}
+  }, [loadHistory, task.id, eventVersion, saving]);
+
+  function markVisible() {
+    const latest = thread?.[thread.length - 1];
+    if (latest && atBottom.current) read(latest.id);
+  }
+
+  const markVisibleRef = useRef(markVisible);
+  useLayoutEffect(() => { markVisibleRef.current = markVisible; });
+  useLayoutEffect(() => {
+    if (log.current && atBottom.current) log.current.scrollTop = log.current.scrollHeight;
+    markVisibleRef.current();
+  }, [thread]);
+  useEffect(() => {
+    const markRead = () => markVisibleRef.current();
+    document.addEventListener('visibilitychange', markRead);
+    return () => document.removeEventListener('visibilitychange', markRead);
+  }, []);
+
+  return <div className="wvc-discussion">
+    <div className="wvc-discussion-members">
+      <div className="wvc-attribution">发布人 {employeeName(preview.employees, work.publisher)}
+        {work.viewers.length > 0 && <> · 共享查阅 {work.viewers.map(id => employeeName(preview.employees, id)).join('、')}</>}
       </div>
-      <textarea aria-label="文字反馈" placeholder={work.publisher === preview.actor.id ? '输入回复…' : '添加文字反馈…'} value={note} onChange={event => setNote(event.target.value)} rows={2} maxLength={4000}/>
-      <button className="wvc-button" disabled={saving || !note.trim() && (recipient !== mine || progress === null || progress === mine?.progress)}>保存更新</button>
-    </form>}
-    <button className="wvc-text-button" aria-expanded={showHistory} disabled={!work.count} onClick={() => {
-      loadedCount.current = null; setThread(null); setHistoryError(false); setShowHistory(!showHistory);
-    }}>历史反馈（{work.count}）</button>
-    {showHistory && (historyError ? <p role="alert">读取反馈失败，请重新打开历史反馈。</p> : thread ? <ol className="wvc-timeline">
-      {thread.map(event => <li key={event.id}>
-        <strong>{event.authorName ?? employeeName(preview.employees, event.author)} · {event.kind === 'confirmed' ? '确认完成' : event.kind === 'progress' ? '更新进度' : event.author === work.publisher ? '发布人回复' : '反馈'}</strong>
-        <small>{event.assignee ? employeeName(preview.employees, event.assignee) + ' · ' : ''}{formatTime(event.at)}{event.before !== null ? ` · ${event.before}% → ${event.after}%` : ''}</small>
-        {event.note && <p>{event.note}</p>}
-      </li>)}
-    </ol> : <p role="status">正在读取历史反馈…</p>)}
+      {task.note && <p className="wvc-task-note">{task.note}</p>}
+      {work.assignments.length === 0 && requiresConfirmation(work) && <p className="wvc-task-note">待重新分配负责人</p>}
+      {work.assignments.map(item => <div className="wvc-assignment" key={item.employee}>
+        <div><strong>{employeeName(preview.employees, item.employee)}</strong> · {item.progress}% · {assignmentStatus(item)}
+          {item.canView === false && ' · 查阅已撤销'}</div>
+        {work.publisher === preview.actor.id && item.progress === 100 && !item.confirmation &&
+          <button className="wvc-button" disabled={disabled} onClick={() => confirm(item)}>确认完成</button>}
+      </div>)}
+    </div>
+    <div className="wvc-discussion-log">
+      {saveError ? null
+        : historyError ? <div className="wvc-discussion-notice" role="alert">无法读取项目讨论。<button className="wvc-text-button" onClick={() => setRetry(value => value + 1)}>重试</button></div>
+        : !thread ? <p className="wvc-discussion-notice" role="status">正在读取讨论…</p>
+        : !thread.length ? <p className="wvc-discussion-notice">暂无消息</p>
+        : <ol className="wvc-chat" ref={log} aria-label="项目讨论记录" onScroll={event => {
+          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+          atBottom.current = scrollHeight - scrollTop - clientHeight < 24;
+          markVisible();
+        }}>
+          {thread.map(event => <li key={event.id} className={event.kind !== 'feedback' ? 'wvc-chat-system' : event.author === preview.actor.id ? 'wvc-chat-own' : undefined}>
+            <div className="wvc-chat-meta"><strong>{event.authorName ?? employeeName(preview.employees, event.author)}</strong><time dateTime={event.at}>{formatTime(event.at)}</time></div>
+            {event.kind !== 'feedback' && <p>{eventLabel(event, preview)}</p>}
+            {event.note && <p>{event.note}</p>}
+          </li>)}
+        </ol>}
+    </div>
+    {saveError && <div className="wvc-discussion-notice" role="alert">{saveError}<button className="wvc-text-button" onClick={refresh}>刷新工作</button></div>}
+    {canWrite ? <form className="wvc-form wvc-composer" onSubmit={async event => {
+      event.preventDefault();
+      if (disabled || (!note.trim() && updatedProgress === undefined)) return;
+      atBottom.current = true;
+      if (await submit(note, updatedProgress)) {
+        setNote(text => text === note ? '' : text);
+        setProgress(value => value === progress ? null : value);
+      }
+    }}>
+      <textarea aria-label="项目消息" placeholder="输入消息…" value={note} onChange={event => setNote(event.target.value)} rows={2} maxLength={4000}/>
+      <div className="wvc-composer-actions">
+        {canUpdateProgress && <label>我的进度<select value={progress ?? mine.progress} onChange={event => setProgress(Number(event.target.value) as Progress)}>
+          {progressOptions.map(value => <option key={value} value={value}>{value}%</option>)}
+        </select></label>}
+        <button className="wv-primary wvc-send" disabled={disabled || !note.trim() && updatedProgress === undefined}>
+          <Send size={15} aria-hidden="true"/>{note.trim() ? '发送' : '更新进度'}
+        </button>
+      </div>
+    </form> : <p className="wvc-discussion-notice">{closed ? '项目已完成，讨论记录仅供查阅。' : '你拥有查阅权限。'}</p>}
   </div>;
 }
 

@@ -36,6 +36,7 @@ type Snapshot = {
 type CollaborationAction =
   | { kind: 'people'; id: string; assignees: string[]; viewers: string[]; revision: string }
   | { kind: 'feedback' | 'confirm'; id: string; assignee: string | null; progress?: Progress; note: string; revision: string }
+  | { kind: 'archive'; id: string; revision: string }
   | { kind: 'read'; id: string; event: string }
   | { kind: 'category'; category: string; scope: { id: string; revision: string }[]; viewers: string[] };
 
@@ -191,9 +192,10 @@ export function createWorkListCollaborationBackend() {
 
   return {
     collaborationVersion: version,
-    async load(): Promise<{ data: Data; revision: string; collaboration?: CollaborationPreview }> {
-      await todoService.syncTodayRecurringTodos();
+    async load(options?: { accept: () => boolean }): Promise<{ data: Data; revision: string; collaboration?: CollaborationPreview }> {
+      if (!options) await todoService.syncTodayRecurringTodos();
       const { data, error } = await client.rpc('todo_collab_snapshot');
+      if (options && !options.accept()) throw new DOMException('Snapshot superseded', 'AbortError');
       if (error?.code === 'PGRST202') {
         actor = undefined;
         return loadWorkList(false);
@@ -246,8 +248,11 @@ export function createWorkListCollaborationBackend() {
       patches.tasks = patches.tasks.filter(patch => Object.keys(patch).length > 1);
 
       const beforeTasks = new Map(before.tasks.map(task => [task.id, task]));
+      const afterIds = new Set(after.tasks.map(task => task.id));
+      const archived = before.tasks.find(task => task.collaboration && !afterIds.has(task.id));
+      if (archived) patches.delete_tasks = patches.delete_tasks.filter(id => id !== archived.id);
       const scope = options?.categoryShare;
-      const actions: CollaborationAction[] = scope ? [{
+      const actions: CollaborationAction[] = archived ? [{ kind: 'archive', id: archived.id, revision: version(archived.id) }] : scope ? [{
         kind: 'category', category: scope.category, viewers: scope.viewers,
         scope: scope.tasks.map(id => ({ id, revision: version(id) })),
       }] : after.tasks.flatMap(task => actionFor(beforeTasks.get(task.id), task, version(task.id)) ?? []);

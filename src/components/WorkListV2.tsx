@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
 import type { WorkCategory as Category } from '../services/work-list-v2.service';
 import { PeoplePicker, SharedSummary, StaffOverview, WorkDetails, WorkDialog } from './WorkListCollaboration';
 import { WorkListTaskEditor } from './WorkListTaskEditor';
-import { addFeedback, assignmentStatus, canManage, employeeName, emptyPeople, formatTime, inbox, isUnread, peopleWithAccess, readyFor, removesLastUnconfirmed, requiresConfirmation, setPeople, workType,
+import { addFeedback, assignmentStatus, canManage, employeeName, emptyPeople, followsReadCursor, formatTime, inbox, peopleWithAccess, readyFor, removesLastUnconfirmed, requiresConfirmation, setPeople, workType,
   type Assignment, type CollaborationPreview, type Data, type Employee, type People, type Progress, type Task, type WorkListSaveOptions, type WorkStatus, type WorkType } from './work-list-collaboration';
 import { Check, ClipboardList, Clock, Users, ChevronDown, ChevronRight, Folder, FolderPlus, GripVertical, MessageSquare, MoreHorizontal, Plus, RefreshCw, X } from 'lucide-react';
 
@@ -13,7 +13,7 @@ const emptyData: Data = { categories: [], tasks: [], outer: [] };
 function reorder<T>(arr:T[], from:number, to:number) { const copy = [...arr]; if (from < 0 || to < 0 || from === to) return copy; const [item] = copy.splice(from,1); copy.splice(to,0,item); return copy; }
 
 type Backend = {
-  load: () => Promise<{ data: Data; revision: string; collaboration?: CollaborationPreview }>;
+  load: (options?: { accept: () => boolean }) => Promise<{ data: Data; revision: string; collaboration?: CollaborationPreview }>;
   save: (before: Data, after: Data, revision: string, options?: WorkListSaveOptions) => Promise<string>;
   collaborationVersion?: (id: string) => string;
 };
@@ -32,11 +32,18 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   const [saving,setSaving] = useState(false);
   const pendingCount = useRef(0);
   const [error,setError] = useState('');
-  async function reload() {
-    setLoading(true);
+  const refreshing = useRef(false);
+  const backgroundRefresh = useRef(() => {});
+  const reload = useCallback(async (background = false) => {
+    if (refreshing.current) return;
+    refreshing.current = true;
+    if (!background) setLoading(true);
     try {
       await pending.current;
-      const loaded = await backend.load();
+      const before = current.current;
+      const accept = () => !failed.current && !pendingCount.current && current.current === before && !drag.current;
+      const loaded = await backend.load(background ? { accept } : undefined);
+      if (background && !accept()) return;
       const context = loaded.collaboration;
       if (!previewOverride && preferenceOwner.current !== context?.actor.id) {
         preferenceOwner.current = context?.actor.id;
@@ -45,22 +52,28 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
         setDirectory([]);
       }
       setServerCollaboration(context);
+      setDetailDialog(id => loaded.data.tasks.some(task => task.id === id && task.collaboration) ? id : null);
       current.current=loaded.data; confirmed.current=loaded.data; revision.current=loaded.revision; renderData(loaded.data); failed.current=false; setError('');
     }
-    catch(e) { setError(e instanceof Error ? e.message : '读取工作清单失败，请稍后重试。'); }
-    finally { setLoading(false); }
-  }
-  function setData(update: Data | ((old:Data)=>Data), options?: WorkListSaveOptions) {
-    if (failed.current || loading) return;
+    catch(e) { if (!background) setError(e instanceof Error ? e.message : '读取工作清单失败，请稍后重试。'); }
+    finally {
+      refreshing.current = false;
+      if (!background) setLoading(false);
+    }
+  }, [backend, previewOverride]);
+  function setData(update: Data | ((old:Data)=>Data), options?: WorkListSaveOptions): Promise<boolean> {
+    if (failed.current || loading) return Promise.resolve(false);
     const before=current.current;
     const next=typeof update==='function'?update(before):update;
-    if(next===before || JSON.stringify(next)===JSON.stringify(before)) return;
+    if(next===before || JSON.stringify(next)===JSON.stringify(before)) return Promise.resolve(false);
     current.current=next; renderData(next); pendingCount.current++; setSaving(true);
-    pending.current=pending.current.then(async()=>{
-      if(failed.current) return;
-      try { revision.current = await backend.save(before,next,revision.current,options); confirmed.current=next; }
-      catch(e) { failed.current=true; current.current=confirmed.current; renderData(confirmed.current); setError('本次更改未保存，已恢复至上次保存状态：'+(e instanceof Error ? e.message : '保存失败')+'。请刷新并重新操作。'); }
+    const saved = pending.current.then(async()=>{
+      if(failed.current) return false;
+      try { revision.current = await backend.save(before,next,revision.current,options); confirmed.current=next; return true; }
+      catch(e) { failed.current=true; current.current=confirmed.current; renderData(confirmed.current); setError('本次更改未保存，已恢复至上次保存状态：'+(e instanceof Error ? e.message : '保存失败')+'。请刷新并重新操作。'); return false; }
     }).finally(()=>{ pendingCount.current--; if (!pendingCount.current) setSaving(false); });
+    pending.current = saved.then(() => {});
+    return saved;
   }
   const [filter,setFilter] = useState<WorkStatus>(preview?.preferences.status ?? 'open');
   const [typeFilter,setTypeFilter] = useState<WorkType>(preview?.preferences.type ?? 'all');
@@ -70,7 +83,6 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   const [accessError,setAccessError] = useState('');
   const pickerEmployees = [...new Map([...(preview?.employees ?? []), ...directory].map(person => [person.id, person])).values()];
   const [access,setAccess] = useState<{ task?: string; category?: string; selected: string[]; review: boolean } | null>(null);
-  const [details,setDetails] = useState<string[]>([]);
   const [detailDialog,setDetailDialog] = useState<string | null>(null);
   const [completion,setCompletion] = useState<{ task: string; item: Assignment; reviewRevision?: string } | null>(null);
   const [overview,setOverview] = useState(false);
@@ -93,7 +105,18 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   const pointer = useRef({x:0,y:0});
   const scrollFrame = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { void reload(); }, []);
+  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    backgroundRefresh.current = () => {
+      if (preview && !document.hidden && !loading && !pendingCount.current && !failed.current && !drag.current) void reload(true);
+    };
+  });
+  useEffect(() => {
+    const refresh = () => backgroundRefresh.current();
+    const interval = window.setInterval(refresh, 12_000);
+    window.addEventListener('focus', refresh);
+    return () => { window.clearInterval(interval); window.removeEventListener('focus', refresh); };
+  }, []);
   const tasks = data.tasks;
   const confirmCount = preview ? tasks.reduce((count, task) => count + readyFor(task, preview.actor), 0) : 0;
   const counts = { open:tasks.filter(t=>!t.done).length, today:tasks.filter(t=>!t.done && t.date===todayMalaysia()).length, overdue:tasks.filter(t=>!t.done && t.date && t.date<todayMalaysia()).length, completed:tasks.filter(t=>t.done).length, categories:data.categories.length };
@@ -104,14 +127,13 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   };
   const updateTask = (id:string, fn:(t:Task)=>Task, options?: WorkListSaveOptions) =>
     setData(d=>({...d,tasks:d.tasks.map(t=>t.id===id?fn(t):t)}), options);
-  const toggleDetails = (t: Task) => {
-    const open = details.includes(t.id);
-    setDetails(ids => open ? ids.filter(id => id !== t.id) : [...ids, t.id]);
-    if (!open) markRead(t);
-  };
-  function markRead(t: Task) {
-    if (!preview || !t.collaboration || !isUnread(t.collaboration, preview.actor)) return;
-    updateTask(t.id, task => task.collaboration ? { ...task, collaboration: { ...task.collaboration, seen: task.collaboration.latest?.id } } : task);
+  function markRead(id: string, event: string) {
+    if (document.hidden || pendingCount.current) return;
+    updateTask(id, task => {
+      const work = task.collaboration;
+      return work && followsReadCursor(event, work.seen)
+        ? { ...task, collaboration: { ...work, seen: event } } : task;
+    });
   }
   function openAccess(task?: Task, category?: string) {
     loadDirectory();
@@ -142,12 +164,7 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
     }) }), access.category ? { categoryShare: { category: access.category, tasks: access.selected, viewers: people.viewers } } : undefined);
     setAccess(null);
   }
-  function collaborationDetails(task: Task) {
-    return preview && <WorkDetails task={task} preview={preview} saving={saving} submit={(recipient: string | null, note: string, progress?: Progress) =>
-      updateTask(task.id, currentTask => addFeedback(currentTask, preview.actor, recipient, note, progress))}
-      confirm={item => setCompletion({ task: task.id, item, reviewRevision: backend.collaborationVersion?.(task.id) })}/>;
-  }
-  const moveTask = (id:string, category:string | null, before?:string, outerBefore?:string) => setData(d => { const task=d.tasks.find(t=>t.id===id); if(!task || id===before) return d; const rest=d.tasks.filter(t=>t.id!==id); const target=before ? rest.findIndex(t=>t.id===before) : -1; rest.splice(target<0?rest.length:target,0,{...task,category}); let outer=d.outer.filter(x=>x!==id); if(category===null) { const index=outerBefore ? outer.indexOf(outerBefore) : before ? outer.indexOf(before) : -1; outer.splice(index<0?outer.length:index,0,id); } if(task.category===category && JSON.stringify(d.outer)===JSON.stringify(outer) && JSON.stringify(d.tasks.filter(t=>t.category===category).map(t=>t.id))===JSON.stringify(rest.filter(t=>t.category===category).map(t=>t.id))) return d; return {...d,tasks:rest,outer}; });
+  const moveTask = (id:string, category:string | null, before?:string, outerBefore?:string) => setData(d => { const task=d.tasks.find(t=>t.id===id); if(!task || id===before) return d; const rest=d.tasks.filter(t=>t.id!==id); const target=before ? rest.findIndex(t=>t.id===before) : -1; rest.splice(target<0?rest.length:target,0,{...task,category}); const outer=d.outer.filter(x=>x!==id); if(category===null) { const index=outerBefore ? outer.indexOf(outerBefore) : before ? outer.indexOf(before) : -1; outer.splice(index<0?outer.length:index,0,id); } if(task.category===category && JSON.stringify(d.outer)===JSON.stringify(outer) && JSON.stringify(d.tasks.filter(t=>t.category===category).map(t=>t.id))===JSON.stringify(rest.filter(t=>t.category===category).map(t=>t.id))) return d; return {...d,tasks:rest,outer}; });
   const shift = (type:'outer'|'task'|'sub', id:string, direction:number, taskId?:string) => setData(d=> { if(type==='outer') { const i=d.outer.indexOf(id); const j=i+direction; return j<0||j>=d.outer.length?d:{...d,outer:reorder(d.outer,i,j)}; } if(type==='sub') return {...d,tasks:d.tasks.map(t=> { if(t.id!==taskId)return t; const i=t.subs.findIndex(s=>s.id===id), j=i+direction; return j<0||j>=t.subs.length?t:{...t,subs:reorder(t.subs,i,j)}; })}; const task=d.tasks.find(t=>t.id===id); if(!task)return d; const siblings=d.tasks.filter(t=>t.category===task.category); const i=siblings.findIndex(t=>t.id===id), target=siblings[i+direction]; if(!target)return d; const a=d.tasks.findIndex(t=>t.id===id), b=d.tasks.findIndex(t=>t.id===target.id); return {...d,tasks:reorder(d.tasks,a,b)}; });
   function drop(target:HTMLElement | null) {
     const source=drag.current; if(!source || !target)return;
@@ -232,8 +249,9 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   function taskRow(t:Task) {
     const isExpanded=expanded.includes(t.id);
     const confirmThroughCollaboration = requiresConfirmation(t.collaboration);
-    const shared = Boolean(preview && t.collaboration && (confirmThroughCollaboration || t.collaboration.viewers.length));
+    const shared = Boolean(preview && t.collaboration);
     const owned = !t.collaboration || t.collaboration.publisher === preview?.actor.id;
+    const canDelete = !t.collaboration || Boolean(preview && canManage(t.collaboration, preview.actor));
     const editorForTask = () => {
       if (t.collaboration) loadDirectory();
       setEditor({ task: t, existing: true });
@@ -241,17 +259,17 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
     };
     return <div className={'wv-task-wrap'+dropClass('task',t.id)} key={t.id} data-drop="task" data-id={t.id}><div className="wv-task">
     {grip({type:'task',id:t.id})}{owned && !confirmThroughCollaboration && <input type="checkbox" aria-label={`完成 ${t.title}`} checked={t.done} disabled={t.done && Boolean(t.collaboration)} title={t.done && t.collaboration ? '已完成的协作工作不能重新打开' : undefined} onChange={()=>updateTask(t.id,x=>({...x,done:!x.done}))}/>}
-    {(!owned || confirmThroughCollaboration) && t.done && <Check size={16} className="wvc-done" aria-label="已完成"/>}<button className={'wv-task-name'+(t.done?' done':'')} onClick={shared ? () => toggleDetails(t) : editorForTask} aria-expanded={shared ? details.includes(t.id) : undefined}>{t.title}</button>
+    {(!owned || confirmThroughCollaboration) && t.done && <Check size={16} className="wvc-done" aria-label="已完成"/>}<button className={'wv-task-name'+(t.done?' done':'')} onClick={shared ? () => setDetailDialog(t.id) : editorForTask} aria-haspopup={shared ? 'dialog' : undefined}>{t.title}</button>
     {!shared && t.note && <button className="wv-small-icon" aria-label="查看备注" onClick={editorForTask}><MessageSquare size={15}/></button>}{t.date && <span className="wv-date">{t.date.slice(5)}</span>}{owned && t.subs.length>0 && <button className="wv-sub-toggle" onClick={()=>setExpanded(a=>isExpanded?a.filter(x=>x!==t.id):[...a,t.id])}>{t.subs.filter(s=>s.done).length}/{t.subs.length} {isExpanded?<ChevronDown size={15}/>:<ChevronRight size={15}/>}</button>}
     <div className="wv-menu-wrap"><button className="wv-small-icon" aria-label={`${t.title} 更多操作`} onClick={()=>setMenu(menu===t.id?null:t.id)}><MoreHorizontal size={18}/></button>{menu===t.id && <div className="wv-menu"><button onClick={()=>{shift(t.category?'task':'outer',t.id,-1);setMenu(null);}}>上移</button><button onClick={()=>{shift(t.category?'task':'outer',t.id,1);setMenu(null);}}>下移</button><button onClick={()=>{moveTask(t.id,null);setMenu(null);}}>移为独立工作</button>{data.categories.filter(c=>c.id!==t.category).map(c=><button key={c.id} onClick={()=>{moveTask(t.id,c.id);setMenu(null);}}>移动至 {c.name}</button>)}{owned && <button onClick={editorForTask}>编辑</button>}
     {preview && (!t.done && owned || t.collaboration && canManage(t.collaboration, preview.actor)) && <button onClick={()=>openAccess(t)}>分配与共享</button>}
-    {owned && !t.collaboration && <button className="wv-danger" onClick={()=>{setDeleteTask(t.id);setMenu(null);}}>删除</button>}</div>}</div></div>
-    {shared && preview && <SharedSummary task={t} preview={preview} open={details.includes(t.id)} toggle={() => toggleDetails(t)}/>}
-    {shared && details.includes(t.id) && collaborationDetails(t)}
+    {canDelete && <button className="wv-danger" onClick={()=>{setDeleteTask(t.id);setMenu(null);}}>删除</button>}</div>}</div></div>
+    {shared && preview && <SharedSummary task={t} preview={preview} open={() => setDetailDialog(t.id)}/>}
     {owned && isExpanded && <div className="wv-subs"><div className="wv-sub-heading">子任务 <span>{t.subs.filter(s=>s.done).length}/{t.subs.length} · {Math.round(t.subs.filter(s=>s.done).length/t.subs.length*100)}%</span></div><div className="wv-progress"><i style={{width:`${t.subs.filter(s=>s.done).length/t.subs.length*100}%`}}/></div>{t.subs.map(s=><div className={'wv-sub'+dropClass('sub',s.id)} key={s.id} data-drop="sub" data-id={s.id} data-task={t.id}>{grip({type:'sub',id:s.id,taskId:t.id})}<input type="checkbox" aria-label={`完成 ${s.title}`} checked={s.done} onChange={()=>updateTask(t.id,x=>({...x,subs:x.subs.map(a=>a.id===s.id?{...a,done:!a.done}:a)}))}/><span>{s.title}</span><button onClick={()=>shift('sub',s.id,-1,t.id)} aria-label="子任务上移">↑</button><button onClick={()=>shift('sub',s.id,1,t.id)} aria-label="子任务下移">↓</button><button onClick={editorForTask}>编辑</button></div>)}</div>}</div>; }
   const accessTask = tasks.find(task => task.id === access?.task);
   const scopedTasks = access?.category ? tasks.filter(task => eligible(task, access.category!)) : [];
   const selectedTask = tasks.find(task => task.id === detailDialog);
+  const deletingTask = tasks.find(task => task.id === deleteTask);
   const confirmingTask = tasks.find(task => task.id === completion?.task);
   const confirmingWork = confirmingTask?.collaboration;
   const stillCurrent = completion && completion.reviewRevision === backend.collaborationVersion?.(completion.task) &&
@@ -281,7 +299,14 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
     directoryError={directoryError} loadDirectory={loadDirectory} saving={saving} blocked={loading || Boolean(error)}
     close={() => setEditor(null)} save={saveTask}/>}
   {categoryEditor && <div className="wv-overlay" onClick={()=>setCategoryEditor(null)}><section className="wv-dialog wv-dialog-small" onClick={e=>e.stopPropagation()}><header><h3>编辑分类</h3><button onClick={()=>setCategoryEditor(null)} aria-label="关闭"><X/></button></header><div className="wv-dialog-body"><label>分类名称<input autoFocus value={categoryEditor.name} onChange={e=>setCategoryEditor({...categoryEditor,name:e.target.value})}/></label><label>分类颜色<input type="color" value={categoryEditor.color} onChange={e=>setCategoryEditor({...categoryEditor,color:e.target.value})}/></label></div><footer><button onClick={()=>setCategoryEditor(null)}>取消</button><button className="wv-primary" disabled={!categoryEditor.name.trim()} onClick={()=>{setData(d=>{const exists=d.categories.some(c=>c.id===categoryEditor.id);return {...d,categories:exists?d.categories.map(c=>c.id===categoryEditor.id?categoryEditor:c):[...d.categories,categoryEditor],outer:exists?d.outer:[...d.outer,categoryEditor.id]};});setCategoryEditor(null);}}>保存</button></footer></section></div>}
-  {deleteTask && <div className="wv-overlay"><section className="wv-dialog wv-dialog-small"><header><h3>删除工作</h3></header><div className="wv-dialog-body">确定删除「{tasks.find(t=>t.id===deleteTask)?.title}」及其子任务吗？</div><footer><button onClick={()=>setDeleteTask(null)}>取消</button><button className="wv-primary" onClick={()=>{setData(d=>({...d,tasks:d.tasks.filter(t=>t.id!==deleteTask),outer:d.outer.filter(id=>id!==deleteTask)}));setDeleteTask(null);}}>确定删除</button></footer></section></div>}
+  {deletingTask && <div className="wv-overlay"><section className="wv-dialog wv-dialog-small" role="alertdialog" aria-modal="true" aria-label="删除工作"><header><h3>删除工作</h3></header>
+    <div className="wv-dialog-body">{deletingTask.collaboration
+      ? `确定删除「${deletingTask.title}」？删除后会从所有人员的清单中移除，讨论、进度及确认记录会保留。`
+      : `确定删除「${deletingTask.title}」及其子任务吗？`}</div>
+    <footer><button autoFocus onClick={()=>setDeleteTask(null)}>取消</button><button className="wv-primary" disabled={saving || loading || !!error} onClick={() => {
+      void setData(d => ({ ...d, tasks: d.tasks.filter(t => t.id !== deletingTask.id), outer: d.outer.filter(id => id !== deletingTask.id) }));
+      setDeleteTask(null);
+    }}>确定删除</button></footer></section></div>}
   {preview && access && <WorkDialog title={access.category ? access.review ? '确认分类共享范围' : '共享分类' : '分配与共享'} close={() => setAccess(null)}
     footer={<><button onClick={() => access.review ? setAccess({ ...access, review: false }) : setAccess(null)}>{access.review ? '返回' : '取消'}</button>
       <button className="wv-primary" disabled={saving || Boolean(access.category && (!access.selected.length || !people.viewers.length))}
@@ -301,9 +326,15 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
     {directoryError && <button className="wvc-button" onClick={loadDirectory}>{directoryError}</button>}
   </WorkDialog>}
   {preview && overview && <StaffOverview data={data} preview={preview} close={() => setOverview(false)} showTask={task => {
-    setOverview(false); setDetailDialog(task.id); markRead(task);
+    setOverview(false); setDetailDialog(task.id);
   }}/>}
-  {preview && selectedTask && !completion && <WorkDialog title={selectedTask.title} close={() => setDetailDialog(null)}>{collaborationDetails(selectedTask)}</WorkDialog>}
+  {preview && selectedTask?.collaboration && !completion && <WorkDialog discussion title={selectedTask.title} close={() => setDetailDialog(null)}>
+    <WorkDetails key={selectedTask.id} task={selectedTask} preview={preview} saving={saving || loading || !!error}
+      saveError={error} refresh={() => void reload()} read={event => markRead(selectedTask.id, event)}
+      submit={(note: string, progress?: Progress) => updateTask(selectedTask.id, task =>
+        addFeedback(task, preview.actor, progress === undefined ? null : preview.actor.id, note, progress))}
+      confirm={item => setCompletion({ task: selectedTask.id, item, reviewRevision: backend.collaborationVersion?.(selectedTask.id) })}/>
+  </WorkDialog>}
   {preview && completion && <WorkDialog title="确认完成" close={() => setCompletion(null)} footer={<>
     <button onClick={() => setCompletion(null)}>取消</button><button className="wv-primary" disabled={!stillCurrent || saving || loading || !!error} onClick={() => {
       updateTask(completion.task, task => addFeedback(task, preview.actor, completion.item.employee, '', undefined, completion.item.version),

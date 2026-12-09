@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import type { RecurringTodoFrequency, RecurringTodoItem, TodoItem } from '../types/database';
 
@@ -49,6 +50,8 @@ export const todoService = {
     }
 
     const dueIds = dueItems.map((item) => item.id);
+    // A hidden, archived occurrence still owns its recurrence key.
+    let archived: string[] = [];
     // Re-read on a concurrent duplicate and retry only missing recurring items.
     for (let attempt = 0; attempt < 2; attempt++) {
       const { data: existing, error: existingError } = await supabase
@@ -58,7 +61,7 @@ export const todoService = {
         .eq('due_date', dueDate)
         .in('recurring_todo_id', dueIds);
       if (existingError) throw existingError;
-      const existingIds = new Set((existing ?? []).map((item) => item.recurring_todo_id).filter(Boolean));
+      const existingIds = new Set([...archived, ...(existing ?? []).map((item) => item.recurring_todo_id).filter(Boolean)]);
       const missingItems = dueItems.filter((item) => !existingIds.has(item.id));
       if (missingItems.length === 0) return;
       const payload = missingItems.map((item) => ({
@@ -70,6 +73,9 @@ export const todoService = {
       const { error } = await supabase.from('todo_items').insert(payload);
       if (!error) return;
       if (error.code !== '23505' || attempt === 1) throw error;
+      const result = await (supabase as unknown as SupabaseClient).rpc('todo_collab_archived_recurring_ids', { p_due_date: dueDate });
+      if (result.error && result.error.code !== 'PGRST202') throw result.error;
+      archived = result.data as string[] ?? [];
     }
   },
 
