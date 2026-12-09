@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { MessageSquare, Share2, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, MessageSquare, Search, Share2, X } from 'lucide-react';
 import {
   assignmentStatus, employeeName, formatTime, isUnread, progressOptions, requiresConfirmation,
   type Assignment, type CollaborationPreview, type Data, type Employee, type Feedback, type People, type Progress, type Task,
@@ -22,9 +22,9 @@ export function WorkDialog({ title, close, children, footer, wide }: {
   </div>;
 }
 
-export function PeoplePicker({ people, change, employees, publisher, confirmed = [], viewersOnly = false, assignmentsClosed = false }: {
+export function PeoplePicker({ people, change, employees, publisher, confirmed = [], viewersOnly = false, assignmentsClosed = false, searchable = false }: {
   people: People; change: (value: People) => void; employees: Employee[]; publisher: string;
-  confirmed?: string[]; viewersOnly?: boolean; assignmentsClosed?: boolean;
+  confirmed?: string[]; viewersOnly?: boolean; assignmentsClosed?: boolean; searchable?: boolean;
 }) {
   // A deleted account may still have a pending assignment that must be removable.
   const known = new Set(employees.map(person => person.id));
@@ -35,11 +35,17 @@ export function PeoplePicker({ people, change, employees, publisher, confirmed =
     change({ ...people, [key]: selected.includes(id) ? selected.filter(value => value !== id) : [...selected, id] });
   }
   function group(key: keyof People, title: string, other: keyof People) {
+    const candidates = options.filter(person => person.id !== publisher && !confirmed.includes(person.id));
+    const isDisabled = (id: string) => people[other].includes(id) || !known.has(id) && !people[key].includes(id);
+    if (searchable) return <SearchablePeopleGroup title={title}
+      hint={key === 'assignees' ? '负责人可更新个人工作进度及提交反馈。' : '可查看工作进度及留言，无需负责完成工作。'}
+      kind={key} candidates={candidates} selected={people[key]} disabled={key === 'assignees' && assignmentsClosed}
+      isDisabled={isDisabled} toggle={id => toggle(key, id)}/>;
     return <fieldset className="wvc-picker" disabled={key === 'assignees' && assignmentsClosed}><legend>{title}</legend><div>
-      {options.filter(person => person.id !== publisher && !confirmed.includes(person.id)).map(person => {
+      {candidates.map(person => {
         const checked = people[key].includes(person.id);
         return <label key={person.id}><input type="checkbox" checked={checked}
-          disabled={people[other].includes(person.id) || !known.has(person.id) && !checked}
+          disabled={isDisabled(person.id)}
           onChange={() => toggle(key, person.id)}/>
           {person.name}</label>;
       })}
@@ -56,6 +62,75 @@ export function PeoplePicker({ people, change, employees, publisher, confirmed =
         {person.name}
       </label>)}</div>
     </fieldset>}</>;
+}
+
+function SearchablePeopleGroup({ title, hint, kind, candidates, selected, disabled, isDisabled, toggle }: {
+  title: string; hint: string; kind: keyof People; candidates: Employee[]; selected: string[]; disabled: boolean;
+  isDisabled: (id: string) => boolean; toggle: (id: string) => void;
+}) {
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const chosen = candidates.filter(person => selected.includes(person.id));
+  const searchTerm = query.trim().toLocaleLowerCase();
+  const matches = candidates.filter(person => person.name.toLocaleLowerCase().includes(searchTerm));
+
+  useEffect(() => {
+    if (!open) return;
+    search.current?.focus();
+    function dismiss(event: PointerEvent) {
+      if (root.current?.contains(event.target as Node)) return;
+      setOpen(false);
+      setQuery('');
+    }
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    setQuery('');
+  }
+
+  return <div className="wv-people" ref={root} data-kind={kind}
+    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close(); }}
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || !open) return;
+      event.preventDefault();
+      close();
+      trigger.current?.focus();
+    }}>
+    <div className="wv-people-heading"><strong id={`${id}-label`}>{title}</strong><span aria-live="polite">已选 {chosen.length} 人</span></div>
+    <div className="wv-people-control" data-open={open}>
+      {chosen.length > 0 && <ul className="wv-people-tags" aria-label={`已选${title}`}>
+        {chosen.map(person => <li key={person.id}>{person.name}
+          {!disabled && <button type="button" aria-label={`移除 ${person.name}`} onClick={() => toggle(person.id)}><X size={14}/></button>}
+        </li>)}
+      </ul>}
+      <button type="button" className="wv-people-trigger" ref={trigger} disabled={disabled} aria-expanded={open}
+        aria-controls={open ? `${id}-options` : undefined} aria-describedby={`${id}-hint`}
+        onClick={() => open ? close() : setOpen(true)}>
+        {disabled ? '工作已完成' : `选择${title}`}<ChevronDown size={16} aria-hidden="true"/>
+      </button>
+      {open && <div className="wv-people-menu" id={`${id}-options}`}>
+        <div className="wv-people-search"><Search size={16} aria-hidden="true"/>
+          <input type="search" ref={search} aria-label={`搜索${title}`} placeholder="搜索员工姓名" value={query}
+            onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }}/>
+        </div>
+        <div className="wv-people-options" role="group" aria-labelledby={`${id}-label`}>
+          {matches.length ? matches.map(person => <label key={person.id}>
+            <input type="checkbox" checked={selected.includes(person.id)} disabled={isDisabled(person.id)} onChange={() => toggle(person.id)}/>
+            <span>{person.name}</span>
+          </label>) : <p role="status">{searchTerm ? '未找到匹配的员工，请试试其他姓名。' : '暂无可选员工。'}</p>}
+        </div>
+        <button type="button" className="wv-people-finish" onClick={() => { close(); trigger.current?.focus(); }}>完成选择</button>
+      </div>}
+    </div>
+    <p className="wv-people-hint" id={`${id}-hint`}>{hint}</p>
+  </div>;
 }
 
 function FeedbackLine({ feedback, preview }: { feedback: Feedback; preview: CollaborationPreview }) {
