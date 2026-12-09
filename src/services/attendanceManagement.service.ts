@@ -94,6 +94,12 @@ type EmployeeRowWithRelations = Pick<
 };
 
 const ATTENDANCE_RECORDS_PAGE_SIZE = 1000;
+type ExactCount = { count: 'exact' };
+type PeriodQueryResult<Row> = { data: Row[] | null; error: { message: string } | null };
+type CountedPeriodQuery<Row> = PromiseLike<PeriodQueryResult<Row> & { count: number | null }> & {
+  range(from: number, to: number): CountedPeriodQuery<Row>;
+  order(column: string, options?: { ascending: boolean }): CountedPeriodQuery<Row>;
+};
 
 export const attendanceManagementService = {
   async getAttendancePhotoSignedUrl(photoPath: string): Promise<string> {
@@ -126,8 +132,21 @@ export const attendanceManagementService = {
     return data;
   },
 
-  async getPeriodData(month: string, regionId: string): Promise<AttendancePeriodData> {
+  async getPeriodData(
+    month: string,
+    regionId: string,
+    { verifyCompleteness = false }: { verifyCompleteness?: boolean } = {},
+  ): Promise<AttendancePeriodData> {
     const range = getAttendancePeriodRange(month);
+    const countOptions = verifyCompleteness ? { count: 'exact' } as const : undefined;
+    const readRows = <Row>(
+      source: string, query: CountedPeriodQuery<Row>, key: (row: Row) => string,
+      ...order: [column: string, ascending?: boolean][]
+    ): PromiseLike<PeriodQueryResult<Row>> => {
+      if (!verifyCompleteness) return query;
+      for (const [column, ascending = true] of order) query = query.order(column, { ascending });
+      return readCountedRows(source, key, (offset) => query.range(offset, offset + ATTENDANCE_RECORDS_PAGE_SIZE - 1));
+    };
     const employeesQuery = supabase
       .from('employees')
       .select(
@@ -147,7 +166,8 @@ export const attendanceManagementService = {
         regions:region_id(id, code, name),
         employment_types:employment_type_id(id, name),
         job_titles:job_title_id(id, name)
-      `,
+        `,
+        countOptions,
       )
       .is('deleted_at', null)
       .order('full_name', { ascending: true });
@@ -157,7 +177,7 @@ export const attendanceManagementService = {
     const [yearText, monthText] = month.split('-');
     let publicHolidaysQuery = supabase
       .from('public_holidays')
-      .select('*')
+      .select('*', countOptions)
       .eq('is_active', true)
       .gte('holiday_date', range.startDate)
       .lte('holiday_date', range.endDate);
@@ -169,7 +189,15 @@ export const attendanceManagementService = {
       p_start_date: range.startDate,
       p_end_date: range.endDate,
       p_region_id: regionId || null,
-    } as never);
+    } as never, countOptions) as unknown as CountedPeriodQuery<CompanyActivityDay>;
+    const authorizedRegionsQuery = supabase.rpc('current_user_authorized_region_ids', undefined, countOptions);
+    const authorizedRegions = verifyCompleteness
+      ? readCountedRows('授权区域编号', (id: string) => id, (offset) => {
+        // This scalar RPC has no exposed sort column. Verify a single response; reject a truncated one.
+        if (offset) throw new Error('此接口未提供可稳定排序的分页字段。');
+        return authorizedRegionsQuery;
+      })
+      : authorizedRegionsQuery;
 
     const [
       employeesResult,
@@ -185,47 +213,49 @@ export const attendanceManagementService = {
       effectiveReplacementWorkChangesResult,
       regionsResult,
     ] = await Promise.all([
-      scopedEmployeesQuery,
-      fetchAttendanceRecordsByPeriod(range),
-      fetchClockOutRecoveriesByPeriod(range),
-      supabase
+      readRows('员工名单', scopedEmployeesQuery, (row) => row.id, ['id']),
+      verifyCompleteness
+        ? readRows('原始打卡', attendanceRecordsQuery(range, countOptions), (row) => row.id).then((result) => result.data ?? [])
+        : fetchAttendanceRecordsByPeriod(range),
+      readRows('打卡恢复', clockOutRecoveriesQuery(range, countOptions), (row) => row.attendance_record_id, ['attendance_record_id']),
+      readRows('普通请假', supabase
         .from('leave_requests')
-        .select('*')
+        .select('*', countOptions)
         .neq('leave_type', 'replacement')
         .lte('start_date', range.endDate)
         .gte('end_date', range.startDate)
-        .order('start_date', { ascending: true }),
-      supabase
+        .order('start_date', { ascending: true }), (row) => row.id, ['id']),
+      readRows('调休', supabase
         .from('leave_requests')
-        .select('*')
+        .select('*', countOptions)
         .eq('leave_type', 'replacement')
         .or(
           `and(start_date.gte.${range.startDate},start_date.lte.${range.endDate}),and(end_date.gte.${range.startDate},end_date.lte.${range.endDate})`,
         )
-        .order('start_date', { ascending: true }),
-      supabase.rpc('get_rest_day_calendar', {
+        .order('start_date', { ascending: true }), (row) => row.id, ['id']),
+      readRows('员工排休', supabase.rpc('get_rest_day_calendar', {
         cycle_year: Number(yearText),
         cycle_month: Number(monthText),
         region_filter: regionId || null,
-      }),
-      supabase.rpc('get_attendance_abnormal_review_history', {
+      }, countOptions), (row) => row.rest_day_id, ['rest_day_id']),
+      readRows('异常审批', supabase.rpc('get_attendance_abnormal_review_history', {
         p_start_at: range.startIso,
         p_end_at: range.endIso,
         p_region_id: regionId || null,
-      }),
-      publicHolidaysQuery,
-      companyActivitiesQuery,
-      supabase.rpc('get_attendance_effective_work_times', {
+      }, countOptions), (row) => row.id, ['reviewed_at', false], ['id', false]),
+      readRows('公共假期', publicHolidaysQuery, (row) => row.id, ['id']),
+      readRows('公司活动', companyActivitiesQuery, (row) => row.id, ['activity_date'], ['id']),
+      readRows('工时调整', supabase.rpc('get_attendance_effective_work_times', {
         p_start_date: range.startDate,
         p_end_date: range.endDate,
         p_region_id: regionId || null,
-      }),
-      supabase.rpc('get_effective_replacement_work_changes', {
+      }, countOptions), (row) => row.detail_id, ['work_date'], ['employee_id'], ['detail_id']),
+      readRows('补班变更', supabase.rpc('get_effective_replacement_work_changes', {
         p_start_date: range.startDate,
         p_end_date: range.endDate,
         p_region_id: regionId || null,
-      }),
-      supabase.rpc('current_user_authorized_region_ids'),
+      }, countOptions), (row) => row.source_replacement_leave_request_id, ['source_replacement_leave_request_id']),
+      authorizedRegions,
     ]);
 
     if (employeesResult.error) {
@@ -266,12 +296,12 @@ export const attendanceManagementService = {
     }
 
     const authorizedRegionIds = regionsResult.data ?? [];
-    const accessibleRegionsResult = await supabase
+    const accessibleRegionsResult = await readRows('可查看区域', supabase
       .from('regions')
-      .select('*')
+      .select('*', countOptions)
       .eq('is_active', true)
       .in('id', authorizedRegionIds)
-      .order('sort_order', { ascending: true });
+      .order('sort_order', { ascending: true }), (row) => row.id, ['id']);
 
     if (accessibleRegionsResult.error) {
       throw accessibleRegionsResult.error;
@@ -312,12 +342,43 @@ export function getAttendancePeriodRange(month: string): AttendancePeriodRange {
   };
 }
 
-async function fetchClockOutRecoveriesByPeriod(range: AttendancePeriodRange) {
+function clockOutRecoveriesQuery(range: AttendancePeriodRange, countOptions?: ExactCount) {
   return supabase
     .from('attendance_clock_out_recoveries')
-    .select('attendance_record_id')
+    .select('attendance_record_id', countOptions)
     .gte('original_clock_out_at', range.startIso)
     .lt('original_clock_out_at', range.endIso);
+}
+
+async function readCountedRows<Row>(
+  source: string,
+  keyOf: (row: Row) => string,
+  fetchPage: (offset: number) => PromiseLike<PeriodQueryResult<Row> & { count: number | null }>,
+): Promise<{ data: Row[]; error: null }> {
+  const rows: Row[] = [];
+  const keys = new Set<string>();
+  let expectedTotal: number | undefined;
+  try {
+    for (;;) {
+      const { data, count, error } = await fetchPage(rows.length);
+      if (error) throw new Error(error.message);
+      if (count === null || !Number.isSafeInteger(count) || count < 0) throw new Error('接口未提供可核对的精确总数。');
+      expectedTotal ??= count;
+      if (count !== expectedTotal) throw new Error('分页期间记录总数发生变化，请刷新重试。');
+      if (!Array.isArray(data)) throw new Error('接口未返回记录列表。');
+      for (const row of data) {
+        const key = keyOf(row);
+        if (!key || keys.has(key)) throw new Error('分页返回重复记录或缺少唯一编号。');
+        keys.add(key);
+        rows.push(row);
+      }
+      if (keys.size === expectedTotal) return { data: rows, error: null };
+      if (!data.length || keys.size > expectedTotal) throw new Error('返回记录与精确总数不一致。');
+    }
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : '读取请求失败。';
+    throw new Error(`${source}未核验，无法加载考勤统计。${reason}`);
+  }
 }
 
 function mapEmployeeRow(row: EmployeeRowWithRelations): AttendanceEmployee {
@@ -352,17 +413,21 @@ function shouldShowEmployeeForPeriod(employee: AttendanceEmployee, startDate: st
   return false;
 }
 
+function attendanceRecordsQuery(range: AttendancePeriodRange, countOptions?: ExactCount) {
+  return supabase
+    .from('attendance_records')
+    .select('*', countOptions)
+    .gte('punched_at', range.startIso)
+    .lt('punched_at', range.endIso)
+    .order('punched_at', { ascending: true })
+    .order('id', { ascending: true });
+}
+
 async function fetchAttendanceRecordsByPeriod(range: AttendancePeriodRange): Promise<AttendanceRecord[]> {
   const records: AttendanceRecord[] = [];
 
   for (let offset = 0; ; offset += ATTENDANCE_RECORDS_PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from('attendance_records')
-      .select('*')
-      .gte('punched_at', range.startIso)
-      .lt('punched_at', range.endIso)
-      .order('punched_at', { ascending: true })
-      .order('id', { ascending: true })
+    const { data, error } = await attendanceRecordsQuery(range)
       .range(offset, offset + ATTENDANCE_RECORDS_PAGE_SIZE - 1);
 
     if (error) {

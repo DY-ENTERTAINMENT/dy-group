@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useMemo, useState, type MouseEvent } from 'react';
-import { AlertTriangle, BarChart3, Eye, RefreshCw } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { AlertTriangle, Eye, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
-import { MonthSelect } from '../components/MonthSelect';
+import { AttendanceStatisticsPanel, type AttendanceStatisticsScope } from '../components/AttendanceStatisticsPanel';
 import { SystemModal } from '../components/SystemModal';
 import { OutgoingManagementPreview } from '../components/OutgoingPreview';
 import { OutgoingRealManagementPanel } from '../components/OutgoingRealPanels';
@@ -22,6 +22,7 @@ import {
   getAttendancePeriodRange,
 } from '../services/attendanceManagement.service';
 import { createEffectiveAttendanceDayResolver, isEmployeeActiveOnDate, resolveEffectiveAttendanceDay } from '../utils/attendance-effective-day';
+import { attendanceReviewLabels } from '../utils/attendance-statistics-report';
 import { WorkTimeAdjustmentReviewPage } from './WorkTimeAdjustmentReviewPage';
 import type {
   AttendanceAbnormalReviewHistory,
@@ -34,7 +35,7 @@ import type {
   Region,
 } from '../types/database';
 
-type DailyRecord = {
+export type DailyRecord = {
   date: string;
   clockIn: AttendanceRecord | null;
   breakStart: AttendanceRecord | null;
@@ -43,9 +44,19 @@ type DailyRecord = {
   workHours: number | null;
   breakMinutes: number;
   status: string;
+  lateMinutes: number | null;
+  earlyLeaveMinutes: number | null;
+  effectiveStartTime: string | null;
+  effectiveEndTime: string | null;
+  requiresAttendance: boolean;
+  countableDate: boolean;
+  leaveStatus: string | null;
+  adjustmentStatus: string | null;
+  reviewLabels: string[];
+  notes: string[];
 };
 
-type EmployeeAttendanceSummary = {
+export type EmployeeAttendanceSummary = {
   employee: AttendanceEmployee;
   lateCount: number;
   earlyLeaveCount: number;
@@ -65,6 +76,7 @@ type AbnormalRecord = {
   punchType: AttendanceRecord['punch_type'];
   sourceAbnormalTypes: string[];
   reviewStatus: AttendanceAbnormalReviewStatus;
+  hasReview: boolean;
   reviewReason: string | null;
   reviewedByName: string | null;
   reviewedAt: string | null;
@@ -84,7 +96,7 @@ type AbnormalReviewSnapshot = {
 
 type AbnormalCenterTab = 'pending' | 'abnormal';
 
-type EmployeeStatusFilter = 'working-attendance' | 'all-working' | 'attendance-exempt' | 'left' | 'all';
+export type EmployeeStatusFilter = 'working-attendance' | 'all-working' | 'attendance-exempt' | 'left' | 'all';
 type AttendanceTab = 'today' | 'outgoing' | 'work-hours' | 'statistics';
 type TodayAttendanceStatus = 'not_started' | 'working' | 'on_break' | 'clocked_out';
 type TodayQuickFilter = 'all' | TodayAttendanceStatus | 'abnormal' | 'late' | 'overtime_break' | 'abnormal_clock_out';
@@ -140,13 +152,14 @@ export function AttendanceManagementPage() {
   const [todayLoading, setTodayLoading] = useState(true);
   const [todayError, setTodayError] = useState('');
   const [todayDetailEmployeeId, setTodayDetailEmployeeId] = useState('');
-  const [month, setMonth] = useState(getCurrentMonth());
+  const [month, setMonth] = useState(() => getAttendanceCycleMonthForDate(malaysiaDateKey(new Date())));
   const [regionId, setRegionId] = useState('');
   const [employeeStatusFilter, setEmployeeStatusFilter] = useState<EmployeeStatusFilter>('working-attendance');
   const [regions, setRegions] = useState<Region[]>([]);
   const [summaries, setSummaries] = useState<EmployeeAttendanceSummary[]>([]);
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
-  const [showAbnormalCenter, setShowAbnormalCenter] = useState(false);
+  const [abnormalScope, setAbnormalScope] = useState<AttendanceStatisticsScope | null>(null);
+  const [loadedScope, setLoadedScope] = useState('');
+  const statisticsRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [, setOutgoingRevision] = useState(0);
@@ -159,6 +172,7 @@ export function AttendanceManagementPage() {
     permissions.canView('attendance-management') && permissions.canView('attendance-photos')
   );
   const canSwitchRegion = regions.length > 1;
+  const statisticsActive = activeTab === 'statistics';
   const range = useMemo(() => getAttendancePeriodRange(month), [month]);
   const filteredSummaries = useMemo(() => {
     return summaries.filter(({ employee }) => {
@@ -183,10 +197,12 @@ export function AttendanceManagementPage() {
       return true;
     });
   }, [employeeStatusFilter, summaries]);
-  const selectedSummary = filteredSummaries.find((summary) => summary.employee.id === selectedEmployeeId) ?? null;
-  const abnormalRecords = summaries.flatMap((summary) => summary.abnormalRecords);
+  const statisticsLoading = loading || (!error && loadedScope !== `${month}:${regionId}`);
+  const abnormalRecords = useMemo(() => summaries.flatMap((summary) => summary.abnormalRecords), [summaries]);
   const pendingAbnormalRecords = abnormalRecords.filter((record) => record.reviewStatus === 'pending');
-  const abnormalEmployeeCount = new Set(pendingAbnormalRecords.map((record) => record.employee.id)).size;
+  const scopedAbnormalRecords = abnormalScope === 'cycle' ? abnormalRecords : abnormalRecords.filter(
+    (record) => record.employee.id === abnormalScope?.employeeId && toDateKey(new Date(record.punchedAt)) === abnormalScope.date,
+  );
   const todayEffectiveDayResolver = useMemo(() => todayPeriodData ? createEffectiveAttendanceDayResolver({
     leaves: todayPeriodData.leaveRequests,
     restDays: todayPeriodData.restDays,
@@ -214,8 +230,12 @@ export function AttendanceManagementPage() {
   const todayDetailRow = todayRows.find((row) => row.employee.id === todayDetailEmployeeId) ?? null;
 
   useEffect(() => {
-    loadAttendanceData();
+    if (!statisticsActive) void loadAttendanceData();
   }, [month, regionId]);
+
+  useEffect(() => {
+    if (statisticsActive) void loadAttendanceData();
+  }, [month, regionId, statisticsActive]);
 
   useEffect(() => {
     void loadTodayAttendanceData();
@@ -238,22 +258,28 @@ export function AttendanceManagementPage() {
     }
   }, [activeTab, canAccessWorkHours, permissions.loading, searchParams, setSearchParams]);
 
-  usePullToRefresh(loadAttendanceData, [month, regionId]);
+  usePullToRefresh(loadAttendanceData, [month, regionId, statisticsActive]);
 
   async function loadAttendanceData(options: { resetView?: boolean } = {}) {
     const { resetView = true } = options;
+    const request = ++statisticsRequest.current;
     setLoading(true);
     setError('');
+    setLoadedScope('');
+    if (resetView) setAbnormalScope(null);
 
     try {
-      const data = await attendanceManagementService.getPeriodData(month, regionId);
+      const data = await attendanceManagementService.getPeriodData(month, regionId, {
+        verifyCompleteness: statisticsActive,
+      });
+      if (request !== statisticsRequest.current) return;
       setRegions(data.regions);
       if (!isSuperAdmin && data.regions.length === 1 && regionId !== data.regions[0].id) {
         setRegionId(data.regions[0].id);
       }
       setSummaries(
         buildSummaries(
-          data.employees,
+          data.employees.filter((employee) => isSuperAdmin || data.regions.some((region) => region.id === employee.region_id)),
           data.attendanceRecords,
           new Set(data.recoveredClockOutRecordIds),
           data.abnormalReviewHistory,
@@ -267,14 +293,13 @@ export function AttendanceManagementPage() {
           data.range.endDate,
         ),
       );
-      if (resetView) {
-        setSelectedEmployeeId('');
-        setShowAbnormalCenter(false);
-      }
+      if (statisticsActive) setLoadedScope(`${month}:${regionId}`);
     } catch (loadError) {
+      if (request !== statisticsRequest.current) return;
+      if (statisticsActive) setSummaries([]);
       setError(loadError instanceof Error ? loadError.message : '读取考勤数据失败。');
     } finally {
-      setLoading(false);
+      if (request === statisticsRequest.current) setLoading(false);
     }
   }
 
@@ -363,134 +388,36 @@ export function AttendanceManagementPage() {
         reviewerName={profile?.nickname || profile?.full_name || profile?.email || '当前 HR'}
         onChanged={() => setOutgoingRevision((value) => value + 1)}
       /> : activeTab === 'outgoing' && outgoingPageMode === 'real' ? <OutgoingRealManagementPanel regions={regions} employees={todayEmployees} canApprove={isSuperAdmin || permissions.canUse('outgoing-approval')} canHandleExceptions={isSuperAdmin || permissions.canUse('outgoing-exception-handling')} canViewOutgoingPhotos={isSuperAdmin || permissions.canView('outgoing-photos')} /> : activeTab === 'outgoing' ? <p className="outgoing-management-empty">外出功能尚未接入正式数据库。</p> : activeTab === 'work-hours' && canAccessWorkHours ? <WorkTimeAdjustmentReviewPage embedded requestedFilter={workHoursRequestedFilter} /> : <>
-      {canUseAttendance ? (
-        <button className="abnormal-banner" type="button" onClick={() => setShowAbnormalCenter(true)}>
-          <AlertTriangle size={20} />
-          <span>异常打卡提醒</span>
-          <strong>{abnormalEmployeeCount} 位员工</strong>
-        </button>
-      ) : null}
-
-      <p className="abnormal-cycle-count">本周期异常次数：{pendingAbnormalRecords.length}</p>
-
-      <div className="attendance-filters">
-        <label className="form-field">
-          <span>考勤月份</span>
-          <MonthSelect value={month} onChange={setMonth} />
-        </label>
-
-        <label className="form-field">
-          <span>区域</span>
-          <select
-            value={regionId}
-            disabled={!canSwitchRegion}
-            onChange={(event) => setRegionId(event.target.value)}
-          >
-            {canSwitchRegion ? <option value="">全部可查看区域</option> : null}
-            {regions.map((region) => (
-              <option key={region.id} value={region.id}>
-                {region.code}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="form-field">
-          <span>员工状态</span>
-          <select value={employeeStatusFilter} onChange={(event) => setEmployeeStatusFilter(event.target.value as EmployeeStatusFilter)}>
-            <option value="working-attendance">在职考勤员工</option>
-            <option value="all-working">全部在职</option>
-            <option value="attendance-exempt">免打卡</option>
-            <option value="left">已离职</option>
-            <option value="all">全部员工</option>
-          </select>
-        </label>
-      </div>
-
-      <div className="staff-list-panel">
-        <div className="list-header">
-          <div>
-            <span>考勤主表</span>
-            <h3>{filteredSummaries.length} 位员工</h3>
-          </div>
-        </div>
-
-        {error ? <p className="form-alert table-alert">{error}</p> : null}
-
-        {loading ? (
-          <div className="table-state">正在读取考勤数据...</div>
-        ) : filteredSummaries.length === 0 ? (
-          <div className="table-state">暂无考勤数据。</div>
-        ) : (
-          <div className="staff-table-wrap">
-            <table className="staff-table">
-              <thead>
-                <tr>
-                  <th>员工姓名</th>
-                  <th>迟到</th>
-                  <th>早退</th>
-                  <th>旷工</th>
-                  <th>超时</th>
-                  <th>异常</th>
-                  {canUseAttendance ? <th className="attendance-detail-col">查看详情</th> : null}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredSummaries.map((summary) => (
-                  <tr key={summary.employee.id}>
-                    <td>
-                      {canUseAttendance ? (
-                        <button
-                          className="text-link-button"
-                          type="button"
-                          onClick={() => {
-                            setSelectedEmployeeId(summary.employee.id);
-                            setShowAbnormalCenter(false);
-                          }}
-                        >
-                          {getFormalEmployeeName(summary.employee)}
-                        </button>
-                      ) : (
-                        getFormalEmployeeName(summary.employee)
-                      )}
-                    </td>
-                    <td>{summary.lateCount}</td>
-                    <td>{summary.earlyLeaveCount}</td>
-                    <td>{summary.absentCount}</td>
-                    <td>{summary.overtimeBreakCount}</td>
-                    <td>{summary.abnormalPunchCount}</td>
-                    {canUseAttendance ? (
-                      <td className="attendance-detail-col">
-                        <button
-                          className="secondary-button compact-button"
-                          type="button"
-                          onClick={() => {
-                            setSelectedEmployeeId(summary.employee.id);
-                            setShowAbnormalCenter(false);
-                          }}
-                        >
-                          <Eye size={16} />
-                          <span>查看详情</span>
-                        </button>
-                      </td>
-                    ) : null}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {showAbnormalCenter && canUseAttendance ? (
+      <AttendanceStatisticsPanel
+        key={month + ':' + regionId}
+        month={month}
+        range={range}
+        today={malaysiaDateKey(todayClock)}
+        regionId={regionId}
+        regions={regions}
+        canSwitchRegion={canSwitchRegion}
+        employeeStatusFilter={employeeStatusFilter}
+        summaries={filteredSummaries}
+        pendingRecords={pendingAbnormalRecords}
+        canViewDetails={canUseAttendance}
+        canViewWorkTimeReview={canAccessWorkHours}
+        loading={statisticsLoading}
+        error={error}
+        onMonthChange={setMonth}
+        onRegionChange={setRegionId}
+        onStatusChange={setEmployeeStatusFilter}
+        onOpenAbnormal={setAbnormalScope}
+      />
+      {abnormalScope && canUseAttendance && !error && loadedScope === month + ':' + regionId ? (
         <AbnormalEmployeeCenterV2
-          records={abnormalRecords}
+          key={abnormalScope === 'cycle' ? abnormalScope : abnormalScope.employeeId + ':' + abnormalScope.date}
+          records={scopedAbnormalRecords}
+          focused={abnormalScope !== 'cycle'}
           canRequestOtherPhotos={canRequestOtherAttendancePhotos}
-          onClose={() => setShowAbnormalCenter(false)}
+          onClose={() => setAbnormalScope(null)}
           onReviewed={() => loadAttendanceData({ resetView: false })}
         />
       ) : null}
-      {selectedSummary && canUseAttendance ? <EmployeeDetail summary={selectedSummary} onClose={() => setSelectedEmployeeId('')} /> : null}
       </>}
       {todayDetailRow ? <TodayAttendanceDetail row={todayDetailRow} canRequestOtherPhotos={canRequestOtherAttendancePhotos} onClose={() => setTodayDetailEmployeeId('')} /> : null}
     </section>
@@ -589,100 +516,23 @@ function TodayAttendanceDetail({ row, canRequestOtherPhotos, onClose }: { row: T
   </SystemModal>;
 }
 
-function EmployeeDetail({ summary, onClose }: { summary: EmployeeAttendanceSummary; onClose: () => void }) {
-  return (
-    <SystemModal
-      title={getFormalEmployeeName(summary.employee)}
-      subtitle="员工考勤详情"
-      ariaLabel="员工考勤详情"
-      onClose={onClose}
-      footer={
-        <button className="secondary-button compact-button" type="button" onClick={onClose}>
-          关闭
-        </button>
-      }
-    >
-      <div className="employee-detail-sections">
-        <section className="employee-detail-section">
-          <h4>基础资料</h4>
-          <div className="detail-list">
-            <div><span>员工姓名</span><strong>{getFormalEmployeeName(summary.employee)}</strong></div>
-            <div><span>员工编号</span><strong>{summary.employee.employee_code ?? '-'}</strong></div>
-            <div><span>区域</span><strong>{summary.employee.region?.code ?? '-'}</strong></div>
-          </div>
-        </section>
-
-        <section className="employee-detail-section">
-          <h4>工作资料</h4>
-          <div className="leave-stats-grid">
-            <StatCard label="迟到次数" value={summary.lateCount} />
-            <StatCard label="早退次数" value={summary.earlyLeaveCount} />
-            <StatCard label="旷工次数" value={summary.absentCount} />
-            <StatCard label="超时休息次数" value={summary.overtimeBreakCount} />
-          </div>
-        </section>
-
-        <section className="employee-detail-section">
-          <h4>薪资资料</h4>
-          <div className="leave-stats-grid">
-            <StatCard label="年假次数" value={summary.leaveCounts.annual} />
-            <StatCard label="病假次数" value={summary.leaveCounts.medical} />
-            <StatCard label="无薪假次数" value={summary.leaveCounts.unpaid} />
-            <StatCard label="调休次数" value={summary.leaveCounts.replacement} />
-          </div>
-        </section>
-
-        <section className="employee-detail-section">
-          <h4>班次资料</h4>
-          <div className="staff-table-wrap">
-            <table className="staff-table">
-              <thead>
-                <tr>
-                  <th>日期</th>
-                  <th>上班时间</th>
-                  <th>开始休息</th>
-                  <th>结束休息</th>
-                  <th>下班时间</th>
-                  <th>工作时长</th>
-                  <th>休息时长</th>
-                  <th>状态</th>
-                </tr>
-              </thead>
-              <tbody>
-                {summary.dailyRecords.map((record) => (
-                  <tr key={record.date}>
-                    <td>{record.date}</td>
-                    <td>{formatRecordTime(record.clockIn)}</td>
-                    <td>{formatRecordTime(record.breakStart)}</td>
-                    <td>{formatRecordTime(record.breakEnd)}</td>
-                    <td>{formatRecordTime(record.clockOut)}</td>
-                    <td>{record.workHours === null ? '-' : `${record.workHours.toFixed(1)} 小时`}</td>
-                    <td>{record.breakMinutes ? `${record.breakMinutes} 分钟` : '-'}</td>
-                    <td>{record.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-    </SystemModal>
-  );
-}
-
 function AbnormalEmployeeCenterV2({
   records,
+  focused,
   canRequestOtherPhotos,
   onClose,
   onReviewed,
 }: {
   records: AbnormalRecord[];
+  focused: boolean;
   canRequestOtherPhotos: boolean;
   onClose: () => void;
   onReviewed: () => Promise<void>;
 }) {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
-  const [activeTab, setActiveTab] = useState<AbnormalCenterTab>('pending');
+  const [activeTab, setActiveTab] = useState<AbnormalCenterTab>(() =>
+    focused && !records.some((record) => record.reviewStatus === 'pending') ? 'abnormal' : 'pending',
+  );
   const [openingPhotoId, setOpeningPhotoId] = useState('');
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
   const [photoError, setPhotoError] = useState('');
@@ -707,7 +557,8 @@ function AbnormalEmployeeCenterV2({
 
     return [...map.values()].sort((a, b) => b.records.length - a.records.length);
   }, [tabRecords]);
-  const selected = groupedEmployees.find((item) => item.employee.id === selectedEmployeeId) ?? null;
+  const selected = groupedEmployees.find((item) => item.employee.id === selectedEmployeeId)
+    ?? (focused ? groupedEmployees[0] : null);
 
   useEffect(() => {
     setSelectedEmployeeId('');
@@ -1017,16 +868,6 @@ function AbnormalEmployeeCenterV2({
   );
 }
 
-function StatCard({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="leave-stat-card">
-      <BarChart3 size={20} />
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
-
 function getEmployeeDisplayName(employee: Pick<AttendanceEmployee, 'full_name' | 'nickname'>) {
   return employee.nickname?.trim() || employee.full_name;
 }
@@ -1035,7 +876,7 @@ function getFormalEmployeeName(employee: Pick<AttendanceEmployee, 'full_name' | 
   return employee.full_name?.trim() || getEmployeeDisplayName(employee);
 }
 
-function buildSummaries(
+export function buildSummaries(
   employees: AttendanceEmployee[],
   attendanceRecords: AttendanceRecord[],
   recoveredClockOutRecordIds: Set<string>,
@@ -1048,9 +889,9 @@ function buildSummaries(
   effectiveReplacementWorkChanges: AttendanceEffectiveReplacementWorkChange[],
   startDate: string,
   endDate: string,
+  today = toDateKey(new Date()),
 ) {
   const dates = getDateRange(startDate, endDate);
-  const today = toDateKey(new Date());
   const recordsByEmployeeDate = groupAttendanceRecords(attendanceRecords);
   const latestReviewByRecordId = getLatestReviewByRecordId(abnormalReviewHistory);
   const leavesByEmployeeDate = groupLeaveRequests(leaveRequests, dates);
@@ -1082,7 +923,7 @@ function buildSummaries(
     const expectedDevice = mostFrequent(employeeRecords.map((record) => record.device_info).filter(Boolean));
     const expectedGps = mostFrequent(employeeRecords.map((record) => gpsKey(record)).filter(Boolean));
 
-    const dailyRecords = dates.map((date) => {
+    const dailyRecords = dates.map((date): DailyRecord => {
       const records = recordsByEmployeeDate.get(`${employee.id}:${date}`) ?? [];
       const clockIn = records.find((record) => record.punch_type === 'clock_in') ?? null;
       const breakStart = records.find((record) => record.punch_type === 'break_start') ?? null;
@@ -1100,6 +941,8 @@ function buildSummaries(
       const breakMinutes = breakStart && breakEnd ? minutesBetween(breakStart.punched_at, breakEnd.punched_at) : 0;
       const workHours = clockIn && clockOut ? minutesBetween(clockIn.punched_at, clockOut.punched_at) / 60 : null;
       const statuses: string[] = [];
+      let lateMinutes: number | null = null;
+      let earlyLeaveMinutes: number | null = null;
       const effectiveAttendanceDay = resolveEffectiveAttendanceDay({
         employee,
         date,
@@ -1113,6 +956,26 @@ function buildSummaries(
       const shouldCountAttendance = effectiveAttendanceDay.shouldCountEmployeeDate;
       const isPastOrToday = date <= today;
       const { weekend, activityExempt, exemptFromRules } = effectiveAttendanceDay;
+      const isAdjusted = Boolean(effectiveWorkTime?.is_from_work_time_adjustment);
+      const showWorkTime = shouldCountAttendance && (effectiveAttendanceDay.requiresAttendance || isAdjusted);
+      const leaveStatus = replacementLeaveEffect && !publicHoliday && !activityExempt
+        ? (replacementLeaveEffect === 'annual_leave' ? '补班来源年假已通过' : '补班来源无薪假已通过')
+        : !exemptFromRules && leave?.status === 'approved' ? `${leaveTypeLabels[leave.leave_type]}已通过` : null;
+      const reviews = records.flatMap((record) => {
+        const review = latestReviewByRecordId.get(record.id);
+        return review ? [review] : [];
+      });
+      const presentation = {
+        effectiveStartTime: showWorkTime ? effectiveStartTime : null,
+        effectiveEndTime: showWorkTime ? effectiveEndTime : null,
+        requiresAttendance: effectiveAttendanceDay.requiresAttendance,
+        countableDate: shouldCountAttendance,
+        leaveStatus: shouldCountAttendance ? leaveStatus : null,
+        adjustmentStatus: shouldCountAttendance && isAdjusted ? '已按批准工时调整' : null,
+        reviewLabels: [...new Set(reviews.map((review) => attendanceReviewLabels[review.reviewStatus]))],
+        notes: [...new Set([publicHoliday?.holiday_name, activityExempt ? companyActivity?.activity_name : null,
+          ...reviews.map((review) => review.reason)].filter((value): value is string => Boolean(value)))],
+      };
 
       if (!shouldCountAttendance) {
         return {
@@ -1123,7 +986,10 @@ function buildSummaries(
           clockOut,
           workHours: null,
           breakMinutes: 0,
-          status: '-',
+          status: '已离职',
+          lateMinutes,
+          earlyLeaveMinutes,
+          ...presentation,
         };
       }
 
@@ -1136,10 +1002,10 @@ function buildSummaries(
       }
 
       if (replacementLeaveEffect && !publicHoliday && !activityExempt) {
-        statuses.push(replacementLeaveEffect === 'annual_leave' ? '补班来源年假已通过' : '补班来源无薪假已通过');
+        if (leaveStatus) statuses.push(leaveStatus);
         leaveCounts[replacementLeaveEffect === 'annual_leave' ? 'annual' : 'unpaid'] += 1;
       } else if (!exemptFromRules && leave?.status === 'approved') {
-        statuses.push(`${leaveTypeLabels[leave.leave_type]}已通过`);
+        if (leaveStatus) statuses.push(leaveStatus);
         leaveCounts[leave.leave_type] += 1;
       }
 
@@ -1153,11 +1019,13 @@ function buildSummaries(
       }
 
       if (effectiveAttendanceDay.requiresAttendance && clockIn && effectiveStartTime && isAfterWorkTime(clockIn.punched_at, effectiveStartTime)) {
+        lateMinutes = minutesOfDay(new Date(clockIn.punched_at)) - minutesFromTime(effectiveStartTime);
         statuses.push('迟到');
         lateCount += 1;
       }
 
       if (effectiveAttendanceDay.requiresAttendance && clockOut && effectiveEndTime && isBeforeWorkTime(clockOut.punched_at, effectiveEndTime)) {
+        earlyLeaveMinutes = minutesFromTime(effectiveEndTime) - minutesOfDay(new Date(clockOut.punched_at));
         statuses.push('早退');
         earlyLeaveCount += 1;
       }
@@ -1195,6 +1063,8 @@ function buildSummaries(
       if (!statuses.length && (clockIn || clockOut)) {
         statuses.push('正常');
       }
+      if (!isPastOrToday) statuses.push('尚未到期');
+      if (!statuses.length) statuses.push(employee.require_attendance ? '无打卡记录' : '免打卡');
 
       return {
         date,
@@ -1204,7 +1074,10 @@ function buildSummaries(
         clockOut,
         workHours,
         breakMinutes,
-        status: statuses.join('、') || '-',
+        status: statuses.join('、'),
+        lateMinutes,
+        earlyLeaveMinutes,
+        ...presentation,
       };
     });
 
@@ -1508,11 +1381,6 @@ function todayStatusLabel(status: TodayAttendanceStatus) {
   return ({ not_started: '未上班', working: '工作中', on_break: '休息中', clocked_out: '已下班' })[status];
 }
 
-function getCurrentMonth() {
-  const now = new Date();
-  return `${now.getFullYear()}-${`${now.getMonth() + 1}`.padStart(2, '0')}`;
-}
-
 function toDateKey(date: Date) {
   const year = date.getFullYear();
   const month = `${date.getMonth() + 1}`.padStart(2, '0');
@@ -1601,6 +1469,7 @@ function toAbnormal(
     punchType: record.punch_type,
     sourceAbnormalTypes,
     reviewStatus,
+    hasReview: Boolean(reviewSnapshot),
     reviewReason: reviewSnapshot?.reason ?? null,
     reviewedByName: reviewSnapshot?.reviewedByName ?? null,
     reviewedAt: reviewSnapshot?.reviewedAt ?? null,
