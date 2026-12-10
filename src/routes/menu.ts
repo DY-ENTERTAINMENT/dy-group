@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import type { RegionFeaturePermissionKey } from '../services/permission-runtime.service';
 import {
+  BookOpen,
   Brush,
   CalendarCheck2,
   CalendarDays,
@@ -35,6 +36,8 @@ export type MenuItem = {
   regionFeaturePermissionKey?: RegionFeaturePermissionKey;
 };
 
+export const employeeHandbookEnabled = import.meta.env.VITE_EMPLOYEE_HANDBOOK_ENABLED === 'true';
+
 export const menuItems: MenuItem[] = [
   {
     key: 'dashboard',
@@ -42,6 +45,12 @@ export const menuItems: MenuItem[] = [
     path: '/dashboard',
     icon: Home,
   },
+  ...(employeeHandbookEnabled ? [{
+    key: 'employee-handbook',
+    label: '员工手册',
+    path: '/employee-handbook',
+    icon: BookOpen,
+  }] : []),
   {
     key: 'schedule',
     label: '休假日历',
@@ -263,6 +272,15 @@ export const menuItems: MenuItem[] = [
     key: 'management-designer', label: '美工管理', path: '/management/designer', icon: Palette,
     section: '管理', group: '管理', permissionKey: 'management-designer',
   },
+  ...(employeeHandbookEnabled ? [{
+    key: 'management-handbook',
+    label: '手册管理',
+    path: '/management/handbook',
+    icon: BookOpen,
+    section: '管理',
+    group: '管理',
+    permissionKey: 'management-handbook',
+  }] : []),
   {
     key: 'settings',
     label: '系统设置',

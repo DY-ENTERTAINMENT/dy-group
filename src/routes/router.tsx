@@ -3,6 +3,8 @@ import { AppLayout } from '../layouts/AppLayout';
 import { AuthLayout } from '../layouts/AuthLayout';
 import { RequireAuth } from '../components/RequireAuth';
 import { DashboardPage } from '../pages/DashboardPage';
+import { HandbookLivePage } from '../pages/HandbookLivePage';
+import { HandbookManagementLivePage } from '../pages/HandbookManagementLivePage';
 import { SchedulePage } from '../pages/SchedulePage';
 import { StaffPage } from '../pages/StaffPage';
 import { AttendancePage } from '../pages/AttendancePage';
@@ -31,7 +33,7 @@ import { OfflineLiveRoomManagementPage } from '../pages/OfflineLiveRoomManagemen
 import { DesignerManagementPage } from '../pages/DesignerManagementPage';
 import { CreatorMonthlyKpiPage } from '../pages/CreatorMonthlyKpiPage';
 import { NotFoundPage } from '../pages/NotFoundPage';
-import { getMenuPath } from './menu';
+import { employeeHandbookEnabled, getMenuPath } from './menu';
 import { RequireRole } from '../components/RequireRole';
 import { RequirePermission } from '../components/RequirePermission';
 import { RequireRegionFeaturePermission } from '../components/RequireRegionFeaturePermission';
@@ -52,6 +54,13 @@ export const router = createBrowserRouter([
             path: 'dashboard',
             element: <DashboardPage />,
           },
+          ...(employeeHandbookEnabled ? [
+            { path: getMenuPath('employee-handbook'), element: <HandbookLivePage /> },
+            {
+              path: getMenuPath('management-handbook'),
+              element: <RequirePermission permissionKey="management-handbook"><HandbookManagementLivePage /></RequirePermission>,
+            },
+          ] : []),
           {
             path: 'schedule',
             element: <SchedulePage />,
