@@ -36,7 +36,7 @@ export type MenuItem = {
   regionFeaturePermissionKey?: RegionFeaturePermissionKey;
 };
 
-export const employeeHandbookEnabled = import.meta.env.VITE_EMPLOYEE_HANDBOOK_ENABLED === 'true';
+export const employeeHandbookEnabled = import.meta.env.PROD || import.meta.env.VITE_EMPLOYEE_HANDBOOK_ENABLED === 'true';
 
 export const menuItems: MenuItem[] = [
   {
