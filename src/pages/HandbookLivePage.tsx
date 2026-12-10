@@ -41,9 +41,7 @@ export function HandbookLivePage() {
   const emptyTitle = query ? '没有找到匹配的文章' : articles.length ? '此分类暂无文章' : '暂无可阅读的文章';
 
   return (
-    <section className="hb">
-      <h1>员工手册</h1>
-      <p className="hb-sub">公司政策、员工规定及系统操作指南。</p>
+    <section className="hb" aria-label="员工手册">
       <div className="hb-reader-tools">
         <nav className="hb-tabs" aria-label="手册分类">
           {(Object.keys(handbookCategories) as HandbookArticle['category'][]).map(key => (
