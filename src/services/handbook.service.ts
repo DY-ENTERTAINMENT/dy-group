@@ -23,9 +23,15 @@ export type HandbookDraft = {
 };
 export type HandbookManagementArticle = {
   id: string; category: 'company_policy' | 'system_guide'; revision: number;
+  sort_order?: number;
   is_withdrawn: boolean; draft: HandbookDraft | null;
   current_version: (HandbookDraft & { status: 'published' }) | null;
   latest_version: (HandbookDraft & { status: 'published' }) | null;
+};
+export type HandbookOrderChange = {
+  category: HandbookManagementArticle['category'];
+  expected: { id: string; sort_order: number }[];
+  article_ids: string[];
 };
 export type HandbookDraftInput = {
   article_id?: string; revision?: number; category: HandbookManagementArticle['category'];
@@ -41,18 +47,26 @@ type HandbookManagementAccess = {
 
 type HandbookRpcName = 'handbook_list_visible' | 'handbook_management_access' |
   'handbook_management_list' | 'handbook_management_history' | 'handbook_manage' |
-  'handbook_attachment_action';
+  'handbook_attachment_action' | 'handbook_save_order';
 
 async function handbookRpc<T>(name: HandbookRpcName, args?: Record<string, unknown>): Promise<T> {
   // Generated types do not yet include the review candidate's RPCs.
-  const client = supabase as unknown as { rpc(name: string, args?: Record<string, unknown>): PromiseLike<{ data: T | null; error: { message: string } | null }> };
+  const client = supabase as unknown as { rpc(name: string, args?: Record<string, unknown>): PromiseLike<{ data: T | null; error: { code?: string; message: string } | null }> };
   const { data, error } = await client.rpc(name, args);
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (name === 'handbook_save_order' && error.code === '40001') {
+      throw new Error('文章顺序或管理范围已更新。请取消并重新进入自由排序。');
+    }
+    throw new Error(error.message);
+  }
   if (data === null) throw new Error('服务器未返回手册数据');
   return data;
 }
 export function listHandbookManagement(): Promise<HandbookManagementArticle[]> {
   return handbookRpc('handbook_management_list');
+}
+export function saveHandbookOrder(changes: HandbookOrderChange[]): Promise<boolean> {
+  return handbookRpc('handbook_save_order', { p_changes: changes });
 }
 export function getHandbookManagementAccess(): Promise<HandbookManagementAccess> {
   return handbookRpc('handbook_management_access');

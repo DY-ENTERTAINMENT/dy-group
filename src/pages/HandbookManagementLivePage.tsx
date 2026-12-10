@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { BookOpen, SearchX } from 'lucide-react';
+import { BookOpen, ListOrdered, SearchX } from 'lucide-react';
 import { handbookCategories } from '../handbook/HandbookArticleBody';
 import { HandbookBodyEditor } from '../handbook/HandbookBodyEditor';
+import { HandbookOrderEditor, type SortableHandbookArticle } from '../handbook/HandbookOrderEditor';
 import { HandbookPublishPreview } from '../handbook/HandbookPublishPreview';
 import { HandbookSearch } from '../handbook/HandbookSearch';
 import {
   changeHandbookState, getHandbookManagementAccess, listHandbookHistory,
-  listHandbookManagement, restoreHandbookArticle, saveHandbookDraft,
-  type HandbookDraftInput, type HandbookHistoryVersion, type HandbookManagementArticle,
+  listHandbookManagement, restoreHandbookArticle, saveHandbookDraft, saveHandbookOrder,
+  type HandbookDraftInput, type HandbookHistoryVersion, type HandbookManagementArticle, type HandbookOrderChange,
 } from '../services/handbook.service';
 import { malaysiaDateKey } from '../utils/attendance-effective-day';
 import '../styles/handbook.css';
@@ -36,6 +37,8 @@ export function HandbookManagementLivePage() {
   const canManageAllRegions = access?.can_manage_all_regions === true;
   const regions = access?.regions ?? [];
   const [editor, setEditor] = useState<HandbookDraftInput | null>(null);
+  const [orderArticles, setOrderArticles] = useState<SortableHandbookArticle[] | null>(null);
+  const [openingOrder, setOpeningOrder] = useState(false);
   const [preview, setPreview] = useState<PublicationPreview | null>(null);
   const [deleting, setDeleting] = useState<HandbookManagementArticle | null>(null);
   const [deleteArticle, setDeleteArticle] = useState<HandbookManagementArticle | null>(null);
@@ -65,6 +68,33 @@ export function HandbookManagementLivePage() {
     finally { setLoading(false); }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
+
+  async function openOrderEditor() {
+    if (busy || loading || openingOrder || !canManage) return;
+    setOpeningOrder(true);
+    setError('');
+    try {
+      const [items, nextAccess] = await Promise.all([listHandbookManagement(), getHandbookManagementAccess()]);
+      setArticles(items);
+      setAccess(nextAccess);
+      if (!nextAccess.can_use) throw new Error('您没有操作手册的权限。');
+      if (!items.every((item): item is SortableHandbookArticle => Number.isSafeInteger(item.sort_order))) {
+        throw new Error('数据库尚未启用手册排序。');
+      }
+      setOrderArticles(items);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '无法读取排序列表，请稍后重试。');
+    } finally {
+      setOpeningOrder(false);
+    }
+  }
+
+  async function saveOrder(changes: HandbookOrderChange[]) {
+    await saveHandbookOrder(changes);
+    await reload();
+    setOrderArticles(null);
+  }
+
   function edit(article: HandbookManagementArticle) {
     const version = article.draft ?? article.latest_version;
     if (!version) { setError('找不到可编辑的版本。'); return; }
@@ -151,9 +181,23 @@ export function HandbookManagementLivePage() {
     return (!searchTitle || (version?.title ?? '').toLocaleLowerCase().includes(searchTitle)) && (categoryFilter === 'all' || article.category === categoryFilter) && (statusFilter === 'all' || state === statusFilter);
   });
   const hasFilters = Boolean(searchTitle || categoryFilter !== 'all' || statusFilter !== 'all');
-  return <section className="hb"><div className="hb-heading"><div><h1>手册管理</h1><p className="hb-sub">管理手册文章与分类。</p></div>{!editor && <button className="hb-primary" disabled={busy || loading || !canManage || (!canManageAllRegions && !regions.length)} onClick={() => { setError(''); setEditor(emptyDraft(canManageAllRegions)); }}>＋ 新增文章</button>}</div>
+  return <section className="hb"><div className="hb-heading"><div><h1>手册管理</h1><p className="hb-sub">管理手册文章与分类。</p></div>{!editor && !orderArticles && (
+    <div className="hb-actions hb-management-actions">
+      <button type="button" disabled={busy || loading || openingOrder || !canManage || !articles.length} onClick={() => void openOrderEditor()}>
+        <ListOrdered size={18} aria-hidden="true" /> {openingOrder ? '正在读取…' : '自由排序'}
+      </button>
+      <button type="button" className="hb-primary" disabled={busy || loading || openingOrder || !canManage || (!canManageAllRegions && !regions.length)} onClick={() => { setError(''); setEditor(emptyDraft(canManageAllRegions)); }}>＋ 新增文章</button>
+    </div>
+  )}</div>
     {loading && <p>加载中…</p>}{error && <p role="alert" className="hb-error">{error}</p>}
-    {editor ? (
+    {orderArticles ? (
+      <HandbookOrderEditor
+        articles={orderArticles}
+        initialCategory={categoryFilter === 'system_guide' ? 'system_guide' : 'company_policy'}
+        onCancel={() => setOrderArticles(null)}
+        onSave={saveOrder}
+      />
+    ) : editor ? (
       <form className="hb-editor" onSubmit={submitEditor}>
         <h2>{editor.article_id ? '编辑文章' : '新增文章'}</h2>
         <p className="hb-sub">保存草稿不会改变已发布版本。发布后按生效日期显示。</p>
@@ -237,16 +281,16 @@ export function HandbookManagementLivePage() {
                   </small>
                 </span>
                 <div className="hb-actions">
-                  <button disabled={busy || !canManage} onClick={() => edit(article)}>编辑</button>
-                  {article.draft && <button disabled={busy || !canManage} onClick={() => previewSavedDraft(article)}>预览并发布</button>}
+                  <button disabled={busy || openingOrder || !canManage} onClick={() => edit(article)}>编辑</button>
+                  {article.draft && <button disabled={busy || openingOrder || !canManage} onClick={() => previewSavedDraft(article)}>预览并发布</button>}
                   <details className="hb-more">
                     <summary>更多 <span aria-hidden="true">⋯</span></summary>
                     <div className="hb-menu">
-                      {!article.is_withdrawn && article.latest_version && <button disabled={busy || !canManage} onClick={() => void run(() => changeHandbookState('withdraw', article))}>下架</button>}
-                      {article.is_withdrawn && article.current_version && <button disabled={busy || !canManage} onClick={() => { setRestoreVersion(''); setRestoring(article); }}>重新上架</button>}
-                      {article.draft && <button disabled={busy || !canManage} onClick={() => setDeleting(article)}>删除草稿</button>}
-                      <button disabled={busy} onClick={() => void openHistory(article)}>版本历史</button>
-                      <button disabled={busy || !canManage} onClick={() => setDeleteArticle(article)}>删除文章</button>
+                      {!article.is_withdrawn && article.latest_version && <button disabled={busy || openingOrder || !canManage} onClick={() => void run(() => changeHandbookState('withdraw', article))}>下架</button>}
+                      {article.is_withdrawn && article.current_version && <button disabled={busy || openingOrder || !canManage} onClick={() => { setRestoreVersion(''); setRestoring(article); }}>重新上架</button>}
+                      {article.draft && <button disabled={busy || openingOrder || !canManage} onClick={() => setDeleting(article)}>删除草稿</button>}
+                      <button disabled={busy || openingOrder} onClick={() => void openHistory(article)}>版本历史</button>
+                      <button disabled={busy || openingOrder || !canManage} onClick={() => setDeleteArticle(article)}>删除文章</button>
                     </div>
                   </details>
                 </div>
