@@ -49,17 +49,54 @@ type HandbookRpcName = 'handbook_list_visible' | 'handbook_management_access' |
   'handbook_management_list' | 'handbook_management_history' | 'handbook_manage' |
   'handbook_attachment_action' | 'handbook_save_order';
 
+const handbookManageFallback = '暂时无法完成操作，请稍后重试。';
+
+function handbookManageError(error: { code?: string; message: string }): string {
+  if (error.code === '40001' || error.message === 'Draft not found') {
+    return '文章或草稿已更新，请刷新列表后再试。';
+  }
+  if (error.code === '42501') return '您没有操作此文章或所选区域的权限。';
+  if (error.code === '23505') {
+    if (/handbook_article_versions_article_id_version_label_key|handbook_version_label_normalized_unique/.test(error.message)) {
+      return '此文章已使用该版本编号，请填写新的版本编号。';
+    }
+    if (error.message.includes('handbook_published_effective_date_unique')) {
+      return '系统目前不支持同一篇文章使用相同的生效日期，请联系管理员。';
+    }
+    if (error.message.includes('handbook_one_draft_per_article')) {
+      return '此文章已有草稿，请刷新后编辑现有草稿。';
+    }
+  }
+  if (error.message === 'Effective date required') return '请先设置生效日期。';
+  if (error.code === '22007' || error.code === '22008') return '请输入有效的生效日期。';
+  if (error.message === 'Inactive or invalid region' || error.message === 'Invalid region scope') {
+    return '请重新选择有效的适用区域。';
+  }
+  if (error.message === 'Title and version are required') return '请填写标题和版本编号。';
+  if (error.message === 'Selected version is not the current effective version' || error.message === 'Article is not withdrawn') {
+    return '文章状态已更新，请刷新列表后再试。';
+  }
+  if (error.message === 'Draft has protected PDF metadata; soft-delete the article or keep the draft') {
+    return '此草稿包含受保护的附件，无法单独删除。';
+  }
+  return handbookManageFallback;
+}
+
 async function handbookRpc<T>(name: HandbookRpcName, args?: Record<string, unknown>): Promise<T> {
   // Generated types do not yet include the review candidate's RPCs.
   const client = supabase as unknown as { rpc(name: string, args?: Record<string, unknown>): PromiseLike<{ data: T | null; error: { code?: string; message: string } | null }> };
-  const { data, error } = await client.rpc(name, args);
+  const { data, error } = await Promise.resolve().then(() => client.rpc(name, args)).catch((cause: unknown) => {
+    if (name === 'handbook_manage') throw new Error(handbookManageFallback);
+    throw cause;
+  });
   if (error) {
+    if (name === 'handbook_manage') throw new Error(handbookManageError(error));
     if (name === 'handbook_save_order' && error.code === '40001') {
       throw new Error('文章顺序或管理范围已更新。请取消并重新进入自由排序。');
     }
     throw new Error(error.message);
   }
-  if (data === null) throw new Error('服务器未返回手册数据');
+  if (data === null) throw new Error(name === 'handbook_manage' ? handbookManageFallback : '服务器未返回手册数据');
   return data;
 }
 export function listHandbookManagement(): Promise<HandbookManagementArticle[]> {
@@ -71,7 +108,10 @@ export function saveHandbookOrder(changes: HandbookOrderChange[]): Promise<boole
 export function getHandbookManagementAccess(): Promise<HandbookManagementAccess> {
   return handbookRpc('handbook_management_access');
 }
-export type HandbookHistoryVersion = HandbookDraft & { status: 'draft' | 'published'; created_at: string; updated_at: string };
+export type HandbookVersionState = 'draft' | 'current' | 'historical' | 'scheduled' | 'withdrawn';
+export type HandbookHistoryVersion = HandbookDraft & {
+  status: 'draft' | 'published'; display_status?: HandbookVersionState; created_at: string; updated_at: string;
+};
 export function listHandbookHistory(articleId: string): Promise<HandbookHistoryVersion[]> {
   return handbookRpc('handbook_management_history', { p_article_id: articleId });
 }

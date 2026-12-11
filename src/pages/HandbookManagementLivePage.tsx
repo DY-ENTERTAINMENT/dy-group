@@ -8,7 +8,7 @@ import { HandbookSearch } from '../handbook/HandbookSearch';
 import {
   changeHandbookState, getHandbookManagementAccess, listHandbookHistory,
   listHandbookManagement, restoreHandbookArticle, saveHandbookDraft, saveHandbookOrder,
-  type HandbookDraftInput, type HandbookHistoryVersion, type HandbookManagementArticle, type HandbookOrderChange,
+  type HandbookDraftInput, type HandbookHistoryVersion, type HandbookManagementArticle, type HandbookOrderChange, type HandbookVersionState,
 } from '../services/handbook.service';
 import { malaysiaDateKey } from '../utils/attendance-effective-day';
 import '../styles/handbook.css';
@@ -23,6 +23,22 @@ function validateDraft(draft: HandbookDraftInput): string {
   if (!draft.title.trim() || !draft.version_label.trim()) return '请填写标题和版本。';
   if (draft.region_scope === 'selected' && !draft.region_ids.length) return '请至少选择一个适用区域。';
   return '';
+}
+
+const versionStateLabels: Record<HandbookVersionState, string> = {
+  draft: '草稿', current: '当前生效', historical: '历史版本', scheduled: '等待生效', withdrawn: '已下架',
+};
+
+function scheduledVersion(article: HandbookManagementArticle) {
+  return article.latest_version?.id !== article.current_version?.id ? article.latest_version : null;
+}
+
+function historyState(version: HandbookHistoryVersion, article: HandbookManagementArticle): HandbookVersionState {
+  if (version.display_status) return version.display_status;
+  if (version.status === 'draft') return 'draft';
+  if (version.effective_date && version.effective_date > malaysiaDateKey(new Date())) return 'scheduled';
+  if (version.id === article.current_version?.id) return article.is_withdrawn ? 'withdrawn' : 'current';
+  return 'historical';
 }
 
 type PublicationPreview = {
@@ -103,12 +119,12 @@ export function HandbookManagementLivePage() {
       region_scope: version.region_scope, region_ids: version.region_ids });
     setError('');
   }
-  async function run(operation: () => Promise<unknown>) {
+  async function run(operation: () => Promise<unknown>, failureMessage = '操作失败') {
     if (!canManage) { setError('您没有操作手册的权限。'); return; }
     if (busy) return;
     setBusy(true); setError('');
     try { await operation(); setEditor(null); setDeleting(null); setDeleteArticle(null); setRestoring(null); await reload(); }
-    catch (cause) { setError(cause instanceof Error ? `操作失败：${cause.message}` : '操作失败，请稍后重试。'); }
+    catch (cause) { setError(`${failureMessage}：${cause instanceof Error ? cause.message : '请稍后重试。'}`); }
     finally { setBusy(false); }
   }
   async function openHistory(article: HandbookManagementArticle) {
@@ -168,7 +184,7 @@ export function HandbookManagementLivePage() {
     setPreview(null);
     if (preview.savedArticle) {
       const article = preview.savedArticle;
-      void run(() => changeHandbookState('publish', article));
+      void run(() => changeHandbookState('publish', article), '草稿发布失败');
     } else {
       void persistDraft(preview.draft, true);
     }
@@ -176,9 +192,14 @@ export function HandbookManagementLivePage() {
 
   const searchTitle = query.trim().toLocaleLowerCase();
   const filteredArticles = articles.filter(article => {
-    const version = article.draft ?? article.latest_version;
-    const state = article.draft ? 'draft' : article.is_withdrawn ? 'withdrawn' : 'published';
-    return (!searchTitle || (version?.title ?? '').toLocaleLowerCase().includes(searchTitle)) && (categoryFilter === 'all' || article.category === categoryFilter) && (statusFilter === 'all' || state === statusFilter);
+    const versions = [article.draft, article.current_version, article.latest_version];
+    const matchesStatus = statusFilter === 'all'
+      || statusFilter === 'draft' && Boolean(article.draft)
+      || statusFilter === 'current' && !article.is_withdrawn && Boolean(article.current_version)
+      || statusFilter === 'scheduled' && Boolean(scheduledVersion(article))
+      || statusFilter === 'withdrawn' && article.is_withdrawn;
+    return matchesStatus && (categoryFilter === 'all' || article.category === categoryFilter)
+      && (!searchTitle || versions.some(version => version?.title.toLocaleLowerCase().includes(searchTitle)));
   });
   const hasFilters = Boolean(searchTitle || categoryFilter !== 'all' || statusFilter !== 'all');
   return <section className="hb"><div className="hb-heading"><div><h1>手册管理</h1><p className="hb-sub">管理手册文章与分类。</p></div>{!editor && !orderArticles && (
@@ -200,7 +221,7 @@ export function HandbookManagementLivePage() {
     ) : editor ? (
       <form className="hb-editor" onSubmit={submitEditor}>
         <h2>{editor.article_id ? '编辑文章' : '新增文章'}</h2>
-        <p className="hb-sub">保存草稿不会改变已发布版本。发布后按生效日期显示。</p>
+        <p className="hb-sub">保存草稿不会改变已发布版本。同一生效日期可以发布多个版本，以最后发布的版本为准。</p>
         <fieldset className="hb-editor-fields" disabled={busy || !canManage}>
           <div className="hb-field-grid">
             <label className="hb-field-title">
@@ -258,7 +279,7 @@ export function HandbookManagementLivePage() {
             <option value="all">全部分类</option><option value="company_policy">公司政策</option><option value="system_guide">系统使用指南</option>
           </select>
           <select aria-label="筛选状态" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
-            <option value="all">全部状态</option><option value="published">已发布</option><option value="draft">草稿</option><option value="withdrawn">已下架</option>
+            <option value="all">全部状态</option><option value="current">当前生效</option><option value="scheduled">等待生效</option><option value="draft">草稿</option><option value="withdrawn">已下架</option>
           </select>
         </div>
         {!loading && !error && !filteredArticles.length && (
@@ -270,32 +291,42 @@ export function HandbookManagementLivePage() {
         )}
         {Boolean(filteredArticles.length) && (
           <div className="hb-admin">
-            {filteredArticles.map(article => (
-              <div className="hb-row" key={article.id}>
-                <span className="hb-row-info">
-                  <b>{article.draft?.title ?? article.latest_version?.title ?? '未命名文章'}</b>
-                  <small>
-                    <strong>{handbookCategories[article.category]}</strong> · <strong>{article.is_withdrawn ? '已下架' : article.current_version ? '已发布' : '尚未生效'}</strong>
-                    {article.draft ? ' · 有草稿' : ''} · 生效日期：<strong>{(article.draft ?? article.latest_version)?.effective_date ?? '未设置'}</strong>
-                    <br />版本 {(article.draft ?? article.latest_version)?.version_label ?? '未设置'}
-                  </small>
-                </span>
-                <div className="hb-actions">
-                  <button disabled={busy || openingOrder || !canManage} onClick={() => edit(article)}>编辑</button>
-                  {article.draft && <button disabled={busy || openingOrder || !canManage} onClick={() => previewSavedDraft(article)}>预览并发布</button>}
-                  <details className="hb-more">
-                    <summary>更多 <span aria-hidden="true">⋯</span></summary>
-                    <div className="hb-menu">
-                      {!article.is_withdrawn && article.latest_version && <button disabled={busy || openingOrder || !canManage} onClick={() => void run(() => changeHandbookState('withdraw', article))}>下架</button>}
-                      {article.is_withdrawn && article.current_version && <button disabled={busy || openingOrder || !canManage} onClick={() => { setRestoreVersion(''); setRestoring(article); }}>重新上架</button>}
-                      {article.draft && <button disabled={busy || openingOrder || !canManage} onClick={() => setDeleting(article)}>删除草稿</button>}
-                      <button disabled={busy || openingOrder} onClick={() => void openHistory(article)}>版本历史</button>
-                      <button disabled={busy || openingOrder || !canManage} onClick={() => setDeleteArticle(article)}>删除文章</button>
-                    </div>
-                  </details>
+            {filteredArticles.map(article => {
+              const scheduled = scheduledVersion(article);
+              const versions = [
+                { state: article.is_withdrawn ? '已下架' : '当前生效', version: article.current_version },
+                { state: '等待生效', version: scheduled },
+                { state: '草稿', version: article.draft },
+              ];
+              return (
+                <div className="hb-row" key={article.id}>
+                  <span className="hb-row-info">
+                    <b>{article.draft?.title ?? article.current_version?.title ?? scheduled?.title ?? '未命名文章'}</b>
+                    <small>
+                      <strong>{handbookCategories[article.category]}</strong>
+                      {article.is_withdrawn && !article.current_version && ' · 已下架'}
+                      {versions.map(({ state, version }) => version && (
+                        <span key={state}><br /><strong>{state}</strong> · {version.version_label} · 生效日期 {version.effective_date ?? '未设置'}</span>
+                      ))}
+                    </small>
+                  </span>
+                  <div className="hb-actions">
+                    <button disabled={busy || openingOrder || !canManage} onClick={() => edit(article)}>编辑</button>
+                    {article.draft && <button disabled={busy || openingOrder || !canManage} onClick={() => previewSavedDraft(article)}>预览并发布</button>}
+                    <details className="hb-more">
+                      <summary>更多 <span aria-hidden="true">⋯</span></summary>
+                      <div className="hb-menu">
+                        {!article.is_withdrawn && article.latest_version && <button disabled={busy || openingOrder || !canManage} onClick={() => void run(() => changeHandbookState('withdraw', article))}>下架</button>}
+                        {article.is_withdrawn && article.current_version && <button disabled={busy || openingOrder || !canManage} onClick={() => { setRestoreVersion(''); setRestoring(article); }}>重新上架</button>}
+                        {article.draft && <button disabled={busy || openingOrder || !canManage} onClick={() => setDeleting(article)}>删除草稿</button>}
+                        <button disabled={busy || openingOrder} onClick={() => void openHistory(article)}>版本历史</button>
+                        <button disabled={busy || openingOrder || !canManage} onClick={() => setDeleteArticle(article)}>删除文章</button>
+                      </div>
+                    </details>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </>
@@ -309,7 +340,7 @@ export function HandbookManagementLivePage() {
       />
     )}
     {deleting && <div className="hb-overlay" role="dialog" aria-modal="true"><div className="hb-dialog"><h2>删除草稿？</h2><p>确定删除「{deleting.draft?.title}」的草稿吗？已发布版本不受影响。</p><div className="hb-actions"><button disabled={busy || !canManage} onClick={() => setDeleting(null)}>取消</button><button className="hb-primary" disabled={busy || !canManage} onClick={() => void run(() => changeHandbookState('delete_draft', deleting))}>确认删除</button></div></div></div>}
-    {historyArticle && <div className="hb-overlay" role="dialog" aria-modal="true" aria-label="版本历史"><div className="hb-dialog"><h2>版本历史</h2>{historyLoading && <p>加载中…</p>}{historyError && <p role="alert">{historyError}</p>}{!historyLoading && !historyError && !history.length && <p>暂无版本记录</p>}{history.map(version => <div key={version.id}><strong>{version.version_label}</strong><p>{version.title} · {version.status === 'draft' ? '草稿' : '已发布'} · 生效日期：{version.effective_date ?? '未设置'}</p></div>)}<div className="hb-actions"><button onClick={() => setHistoryArticle(null)}>关闭</button></div></div></div>}
+    {historyArticle && <div className="hb-overlay" role="dialog" aria-modal="true" aria-label="版本历史"><div className="hb-dialog"><h2>版本历史</h2>{historyLoading && <p>加载中…</p>}{historyError && <p role="alert">{historyError}</p>}{!historyLoading && !historyError && !history.length && <p>暂无版本记录</p>}{history.map(version => <div key={version.id}><strong>{version.version_label}</strong><p>{version.title} · {versionStateLabels[historyState(version, historyArticle)]} · 生效日期 {version.effective_date ?? '未设置'}</p></div>)}<div className="hb-actions"><button onClick={() => setHistoryArticle(null)}>关闭</button></div></div></div>}
     {deleteArticle && <div className="hb-overlay" role="dialog" aria-modal="true"><div className="hb-dialog"><h2>删除文章？</h2><p>删除后员工将无法阅读该文章，已有版本记录会保留。</p><div className="hb-actions"><button disabled={busy} onClick={() => setDeleteArticle(null)}>取消</button><button className="hb-primary" disabled={busy || !canManage} onClick={() => void run(() => changeHandbookState('delete', deleteArticle))}>确认删除</button></div></div></div>}
     {restoring?.current_version && <div className="hb-overlay" role="dialog" aria-modal="true"><div className="hb-dialog"><h2>重新上架</h2><p>请选择当前已生效的版本。未来版本仍按原定日期生效。</p><label>生效版本<select value={restoreVersion} onChange={e => setRestoreVersion(e.target.value)}><option value="">请选择</option><option value={restoring.current_version.id}>{restoring.current_version.version_label} · {restoring.current_version.effective_date}</option></select></label><div className="hb-actions"><button disabled={busy || !canManage} onClick={() => setRestoring(null)}>取消</button><button className="hb-primary" disabled={busy || !restoreVersion} onClick={() => void run(() => restoreHandbookArticle(restoring, restoreVersion))}>确认上架</button></div></div></div>}
   </section>;
