@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, MessageSquare, Search, Send, Share2, X } from 'lucide-react';
+import { NotificationDot } from './NotificationDot';
+import { useAuthoritativeNotifications, useNotificationCounts } from './NotificationState';
 import {
   assignmentStatus, canDiscuss, discussionClosed, employeeName, formatTime, isUnread, progressOptions, requiresConfirmation,
   type Assignment, type CollaborationPreview, type Data, type Employee, type Feedback, type People, type Progress, type Task,
@@ -142,6 +144,9 @@ function FeedbackLine({ feedback, preview }: { feedback: Feedback; preview: Coll
 
 export function SharedSummary({ task, preview, open }: { task: Task; preview: CollaborationPreview; open: () => void }) {
   const work = task.collaboration!;
+  const authoritative = useAuthoritativeNotifications();
+  const unreadCount = useNotificationCounts([{ menu: 'dashboard', record: task.id, source: 'work-discussion' }]).unread;
+  const unread = authoritative ? unreadCount > 0 : isUnread(work, preview.actor);
   const assignments = work.assignments;
   const confirmed = assignments.filter(item => item.confirmation).length;
   const awaiting = assignments.filter(item => item.progress === 100 && !item.confirmation).length;
@@ -155,8 +160,8 @@ export function SharedSummary({ task, preview, open }: { task: Task; preview: Co
       <span>{assignments.length > 1 ? `${assignments.length} 位负责人` : assignments[0] ? employeeName(preview.employees, assignments[0].employee) : requiresConfirmation(work) ? '暂无负责人' : '共享查阅'}</span>
       {assignments.length > 0 && <><div className="wv-progress" role="progressbar" aria-label="工作进度" aria-valuenow={percent}><i style={{ width: `${percent}%` }}/></div><strong>{percent}%</strong></>}
       <span className="wvc-state" data-state={state}>{state}</span>
-      <button type="button" className="wv-small-icon wvc-comments" aria-label={`打开项目讨论，${work.count} 条记录${isUnread(work, preview.actor) ? '，有未读消息' : ''}`} aria-haspopup="dialog" onClick={open}>
-        <MessageSquare size={15}/>{work.count}{isUnread(work, preview.actor) && <i aria-hidden="true"/>}
+      <button type="button" className="wv-small-icon wvc-comments" aria-label={`打开项目讨论，${work.count} 条记录${unread ? '，有未读消息' : ''}`} aria-haspopup="dialog" onClick={open}>
+        <MessageSquare size={15}/>{work.count}<NotificationDot unread={unread} />
       </button>
     </div>
     {work.latest && <FeedbackLine feedback={work.latest} preview={preview}/>}

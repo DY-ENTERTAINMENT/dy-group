@@ -1,0 +1,40 @@
+.notification-dot {
+  display: inline-block;
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  margin-inline-start: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: #d92d38;
+}
+
+.sidebar .notification-nav-item {
+  position: relative;
+}
+
+.sidebar .notification-nav-item > .notification-dot {
+  display: inline-block;
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 9px;
+  margin: 0;
+}
+
+.sidebar.collapsed .notification-nav-item > .notification-dot {
+  display: inline-block;
+}
+
+.wvc-comments > .notification-dot {
+  margin-inline-start: 0;
+}
+
+.notification-result-dot {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  display: inline;
+  font: inherit;
+  cursor: pointer;
+}

@@ -13,6 +13,7 @@ export default defineConfig({
         // Only generated static assets are precached; no API/runtime caching is configured.
         navigateFallback: '/index.html',
         runtimeCaching: [],
+        maximumFileSizeToCacheInBytes: 2_200_000,
       },
     }),
   ],

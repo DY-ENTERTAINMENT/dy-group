@@ -1,3 +1,4 @@
+import { NotificationTargetDot, useAuthoritativeNotifications } from '../components/NotificationState';
 import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { AlertTriangle, Eye, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
@@ -165,7 +166,8 @@ export function AttendanceManagementPage() {
   const [, setOutgoingRevision] = useState(0);
 
   const isSuperAdmin = profile?.role === 'super_admin';
-  const { count: outgoingPendingCount, mode: outgoingDataMode } = useOutgoingPendingApprovalCount();
+  const authoritativeNotifications = useAuthoritativeNotifications();
+  const { count: outgoingPendingCount, mode: outgoingDataMode } = useOutgoingPendingApprovalCount(!authoritativeNotifications);
   const { count: workHoursPendingCount } = useWorkTimeAdjustmentPendingCount(canAccessWorkHours);
   const outgoingPageMode = getOutgoingDataMode(isOutgoingLocalPreviewEnabled());
   const canRequestOtherAttendancePhotos = isSuperAdmin || (
@@ -354,9 +356,9 @@ export function AttendanceManagementPage() {
 
       <div className="attendance-page-tabs" role="tablist" aria-label="考勤页面">
         <button className={activeTab === 'today' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'today'} onClick={() => selectTab('today')}>今日考勤</button>
-        <button className={activeTab === 'outgoing' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'outgoing'} onClick={() => selectTab('outgoing')}>外出管理 {outgoingPendingCount ? <span className="outgoing-notification-badge">{outgoingPendingCount}</span> : null}</button>
+        <button className={activeTab === 'outgoing' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'outgoing'} onClick={() => selectTab('outgoing')}>外出管理 {!authoritativeNotifications && outgoingPendingCount ? <span className="outgoing-notification-badge">{outgoingPendingCount}</span> : null}<NotificationTargetDot targets={[{ menu: 'attendance-management', tab: 'outgoing' }]} /></button>
         {canAccessWorkHours ? <button className={activeTab === 'work-hours' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'work-hours'} onClick={() => selectTab('work-hours')}>工时管理 {workHoursPendingCount ? <span className="outgoing-notification-badge" role="button" tabIndex={0} aria-label={`${workHoursPendingCount} 个待审核工时调整`} onClick={openPendingWorkHours} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectTab('work-hours', 'pending'); } }}>{workHoursPendingCount}</span> : null}</button> : null}
-        <button className={activeTab === 'statistics' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'statistics'} onClick={() => selectTab('statistics')}>考勤统计</button>
+        <button className={activeTab === 'statistics' ? 'active' : ''} type="button" role="tab" aria-selected={activeTab === 'statistics'} onClick={() => selectTab('statistics')}>考勤统计<NotificationTargetDot targets={[{ menu: 'attendance-management', tab: 'statistics' }]} /></button>
       </div>
 
       {activeTab === 'today' ? (
@@ -767,7 +769,7 @@ function AbnormalEmployeeCenterV2({
                       <td>{renderPhoto(record)}</td>
                       <td>{toDateKey(new Date(record.punchedAt))}</td>
                       <td>{formatPunchType(record.punchType)}</td>
-                      <td>{record.sourceAbnormalTypes.join(' + ')}</td>
+                      <td>{record.sourceAbnormalTypes.join(' + ')}<NotificationTargetDot targets={[{ menu: 'attendance-management', tab: 'statistics', record: record.attendanceRecordId }, { menu: 'attendance-management', tab: 'statistics', record: record.id }]} /></td>
                       <td>{new Date(record.punchedAt).toLocaleString('zh-CN')}</td>
                       {activeTab === 'pending' ? (
                         <td className="abnormal-review-cell">

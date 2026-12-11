@@ -1,3 +1,5 @@
+import { NotificationResultDot, useAuthoritativeNotifications } from '../components/NotificationState';
+import { notificationTime } from '../services/notification-contract';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { CalendarCheck2, CalendarClock, HeartPulse, Info, Plus, Wallet, Wand2 } from 'lucide-react';
 import './LeavePageV2.css';
@@ -455,7 +457,7 @@ function LeavePageContent() {
             ) : displayedRequests.length === 0 ? (
               <div className="table-state leave-empty-state"><CalendarCheck2 size={24} aria-hidden="true" /><span>{requests.length === 0 ? '暂无请假申请。' : '当前筛选条件下暂无记录。'}</span></div>
             ) : (
-              <LeaveRequestTable auxiliaryReady={auxiliaryReady} requests={displayedRequests} pendingSourceIds={new Set(replacementChanges.filter((change) => change.status === 'pending').map((change) => change.source_replacement_leave_request_id))} effectiveMakeupDatesBySource={effectiveMakeupDatesBySource} clockInDates={clockInDates} onChangeRequest={(request) => { setSelectedReplacement(request); setChangeValues({ changeType: 'reschedule', reason: '' }); }} />
+              <LeaveRequestTable changes={replacementChanges} auxiliaryReady={auxiliaryReady} requests={displayedRequests} pendingSourceIds={new Set(replacementChanges.filter((change) => change.status === 'pending').map((change) => change.source_replacement_leave_request_id))} effectiveMakeupDatesBySource={effectiveMakeupDatesBySource} clockInDates={clockInDates} onChangeRequest={(request) => { setSelectedReplacement(request); setChangeValues({ changeType: 'reschedule', reason: '' }); }} />
             )}
           </div>
         </>
@@ -659,8 +661,18 @@ function ReplacementWorkChangeModal({ request, currentMakeupDate, values, saving
   </SystemModal>;
 }
 
-function LeaveRequestTable({ auxiliaryReady, requests, pendingSourceIds, effectiveMakeupDatesBySource, clockInDates, onChangeRequest }: { auxiliaryReady: boolean; requests: LeaveRequestItem[]; pendingSourceIds: Set<string>; effectiveMakeupDatesBySource: Map<string, string>; clockInDates: Set<string>; onChangeRequest: (request: LeaveRequestItem) => void }) {
+function LeaveRequestTable({ changes, auxiliaryReady, requests, pendingSourceIds, effectiveMakeupDatesBySource, clockInDates, onChangeRequest }: { changes: Awaited<ReturnType<typeof replacementWorkChangeService.listMyChanges>>; auxiliaryReady: boolean; requests: LeaveRequestItem[]; pendingSourceIds: Set<string>; effectiveMakeupDatesBySource: Map<string, string>; clockInDates: Set<string>; onChangeRequest: (request: LeaveRequestItem) => void }) {
   const isMobile = useMobileLeaveRequestLayout();
+  const authoritative = useAuthoritativeNotifications();
+  const renderChangeResults = (request: LeaveRequestItem) => authoritative && changes.filter(change =>
+    change.source_replacement_leave_request_id === request.id && change.reviewed_at
+    && (change.status === 'approved' || change.status === 'rejected')).map(change => (
+    <div key={change.id}>
+      {change.requested_makeup_date ? change.requested_makeup_date + ' · ' : ''}调休变更{change.status === 'approved' ? '已批准' : '未通过'}
+      {change.review_note ? ' · ' + change.review_note : ''}
+      <NotificationResultDot menu="leave" record={change.id} source="replacement-result" version={notificationTime(change.reviewed_at)} />
+    </div>
+  ));
   const renderChangeAction = (request: LeaveRequestItem, showPending = false) => {
     if (request.leave_type !== 'replacement' || request.status !== 'approved') return null;
     if (!auxiliaryReady) return null;
@@ -692,10 +704,10 @@ function LeaveRequestTable({ auxiliaryReady, requests, pendingSourceIds, effecti
               <td>{formatLeaveDate(request)}</td>
               <td>{request.reason}</td>
               <td>
-                <span className={`status-pill leave-status-${request.status}`}>{statusLabels[request.status]}</span>
+                <span className={`status-pill leave-status-${request.status}`}>{statusLabels[request.status]}<NotificationResultDot menu="leave" record={request.id} source="leave-result" version={notificationTime(request.reviewed_at)} /></span>
               </td>
               <td>{request.review_note || '-'}</td>
-              <td>{renderChangeAction(request) ?? '-'}</td>
+              <td>{renderChangeAction(request) ?? '-'}{renderChangeResults(request)}</td>
             </tr>
           ))}
         </tbody>
@@ -708,12 +720,12 @@ function LeaveRequestTable({ auxiliaryReady, requests, pendingSourceIds, effecti
       <div className="leave-request-mobile-list">
         {requests.map((request) => (
           <article className="leave-request-mobile-card" key={request.id}>
-            <div className="leave-record-mobile-heading"><span className={`leave-record-type leave-record-type-${request.leave_type}`}>{leaveTypeLabels[request.leave_type]}</span><span className={`status-pill leave-status-${request.status}`}>{statusLabels[request.status]}</span></div>
+            <div className="leave-record-mobile-heading"><span className={`leave-record-type leave-record-type-${request.leave_type}`}>{leaveTypeLabels[request.leave_type]}</span><span className={`status-pill leave-status-${request.status}`}>{statusLabels[request.status]}<NotificationResultDot menu="leave" record={request.id} source="leave-result" version={notificationTime(request.reviewed_at)} /></span></div>
             <MobileLeaveField label="申请日期" value={request.created_at.slice(0, 10)} />
             {request.leave_type === 'replacement' ? <><MobileLeaveField label="调休日" value={request.end_date} /><MobileLeaveField label="补班日" value={effectiveMakeupDatesBySource.get(request.id) ?? request.start_date} /></> : <MobileLeaveField label="日期" value={formatLeaveDate(request)} />}
             <MobileLeaveField label="原因" value={request.reason} />
             <MobileLeaveField label="审核备注" value={request.review_note || '-'} />
-            {request.leave_type === 'replacement' ? <div className="leave-request-mobile-action">{renderChangeAction(request, true)}</div> : null}
+            {request.leave_type === 'replacement' ? <div className="leave-request-mobile-action">{renderChangeAction(request, true)}{renderChangeResults(request)}</div> : null}
           </article>
         ))}
       </div>

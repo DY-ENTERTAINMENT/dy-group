@@ -1,3 +1,5 @@
+import { NotificationRecordDot, NotificationResultDot, NotificationTargetDot, SeenResourceNotifications } from '../components/NotificationState';
+import { notificationTime } from '../services/notification-contract';
 import { RevenueImportPreview } from './RevenueImportPreview';
 import './AgentRevenueLayout.css';
 import { useEffect, useLayoutEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
@@ -1760,7 +1762,7 @@ function CreatorDataPanel(props: {
               <tbody>
                 {creatorGroups.map((group) => (
                   <tr key={group.id}>
-                    <td><strong className="agent-creator-name">{group.displayName}</strong></td>
+                    <td><strong className="agent-creator-name">{group.displayName}<NotificationTargetDot targets={group.profiles.map(item => ({ menu: 'agent-creator-data', record: item.id }))} /></strong></td>
                     <td><CreatorPlatformLines profiles={group.profiles} /></td>
                     <td>{group.regionName}</td>
                     <td><CreatorStatusBadge status={group.status} /></td>
@@ -1940,6 +1942,7 @@ function CreatorDetailDrawer({ group, currentEmployeeId, onClose, onAdjustment }
           <div>
             <span>主播资料</span>
             <h3>{group.displayName}</h3>
+            {group.profiles.map(item => <SeenResourceNotifications key={item.id} menu="agent-creator-data" record={item.id} sources={['creator-manager', 'creator-collaborator']} />)}
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="关闭"><X size={18} /></button>
         </div>
@@ -1992,7 +1995,7 @@ function DrawerField({ label, value }: { label: string; value: ReactNode }) {
 }
 
 function AdjustmentPanel({ loading, pendingCount, adjustments }: { loading: boolean; pendingCount: number; adjustments: AdjustmentRequest[] }) {
-  return <div className="staff-list-panel"><div className="agent-count-strip"><span>审核中 <b>{pendingCount}</b></span></div>{loading ? <div className="table-state">正在读取申请...</div> : <div className="staff-table-wrap"><table className="staff-table agent-table"><thead><tr><th>平台</th><th>主播</th><th>调整项目</th><th>申请日期</th><th>申请状态</th></tr></thead><tbody>{adjustments.map((item) => <tr key={item.id}><td>{platformLabels[item.platform]}</td><td>{item.creator?.creator_name ?? item.platform_user_id ?? '-'}</td><td>{adjustmentTypeLabels[item.request_type]}</td><td>{formatDate(item.created_at)}</td><td>{adjustmentStatusLabels[item.status]}</td></tr>)}</tbody></table></div>}</div>;
+  return <div className="staff-list-panel"><div className="agent-count-strip"><span>审核中 <b>{pendingCount}</b></span></div>{loading ? <div className="table-state">正在读取申请...</div> : <div className="staff-table-wrap"><table className="staff-table agent-table"><thead><tr><th>平台</th><th>主播</th><th>调整项目</th><th>申请日期</th><th>申请状态</th></tr></thead><tbody>{adjustments.map((item) => <tr key={item.id}><td>{platformLabels[item.platform]}</td><td>{item.creator?.creator_name ?? item.platform_user_id ?? '-'}</td><td>{adjustmentTypeLabels[item.request_type]}</td><td>{formatDate(item.created_at)}</td><td>{adjustmentStatusLabels[item.status]}<NotificationResultDot menu="agent-adjustment-requests" record={item.id} source="creator-adjustment-result" version={notificationTime(item.reviewed_at)} /></td></tr>)}</tbody></table></div>}</div>;
 }
 
 function AdjustmentReviewPanel(props: {
@@ -2121,7 +2124,7 @@ function ReviewActions({ request, canReview, onView, onAction }: { request: Adju
   const missingTargetEmail = getMissingTargetEmailReviewMessage(request);
   return (
     <div className="adjustment-review-actions">
-      <button className="secondary-button compact-button" type="button" onClick={() => onView(request)}>查看详情</button>
+      <button className="secondary-button compact-button" type="button" onClick={() => onView(request)}>查看详情<NotificationRecordDot menu="management-creator-adjustment-reviews" record={request.id} /></button>
       {request.status === 'pending' && canReview ? (
         <>
           {missingTargetEmail ? <span className="adjustment-review-action-note">{missingTargetEmail}</span> : <button className="secondary-button compact-button accept-button" type="button" onClick={() => onAction(request, 'approved')}>通过</button>}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, BookOpen, ChevronRight, SearchX } from 'lucide-react';
 import { HandbookArticleBody, handbookCategories } from '../handbook/HandbookArticleBody';
 import { HandbookSearch } from '../handbook/HandbookSearch';
+import { NotificationRecordDot, NotificationTargetDot, useReadNotification } from '../components/NotificationState';
 import { listVisibleHandbookArticles, type HandbookArticle } from '../services/handbook.service';
 import '../styles/handbook.css';
 
@@ -38,6 +39,8 @@ export function HandbookLivePage() {
   const category = selectedCategory ?? articles[0]?.category ?? 'company_policy';
   const list = articles.filter((article) => article.category === category);
   const article = list.find((item) => item.article_id === selected) ?? list[0];
+  const opened = !loading && !error && !mobileListOpen && article?.article_id === selected ? article : undefined;
+  useReadNotification('employee-handbook', opened?.article_id, 'handbook', opened?.version_id);
   const emptyTitle = query ? '没有找到匹配的文章' : articles.length ? '此分类暂无文章' : '暂无可阅读的文章';
 
   return (
@@ -52,7 +55,7 @@ export function HandbookLivePage() {
               aria-pressed={category === key}
               onClick={() => { setSelectedCategory(key); setSelected(null); }}
             >
-              {handbookCategories[key]}
+              {handbookCategories[key]}<NotificationTargetDot targets={[{ menu: 'employee-handbook', tab: key }]} />
             </button>
           ))}
         </nav>
@@ -79,7 +82,7 @@ export function HandbookLivePage() {
                 onClick={() => { setSelected(item.article_id); setMobileListOpen(false); }}
               >
                 <BookOpen size={18} aria-hidden="true" />
-                <span><b>{item.title}</b><small>版本 {item.version_label} · 更新 {item.updated_at.slice(0, 10)}</small></span>
+                <span><b>{item.title}<NotificationRecordDot menu="employee-handbook" record={item.article_id} /></b><small>版本 {item.version_label} · 更新 {item.updated_at.slice(0, 10)}</small></span>
                 <ChevronRight size={17} aria-hidden="true" />
               </button>
             ))}

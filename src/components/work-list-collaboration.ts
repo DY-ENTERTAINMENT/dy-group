@@ -14,7 +14,7 @@ export type Assignment = {
 };
 export type Collaboration = {
   publisher: string; assignments: Assignment[]; viewers: string[];
-  latest?: Feedback; confirmed?: Feedback; count: number; seen?: string; requiresConfirmation?: boolean;
+  latest?: Feedback; latestIncomingId?: string | null; confirmed?: Feedback; count: number; seen?: string; requiresConfirmation?: boolean;
 };
 export type Task = WorkTask & { collaboration?: Collaboration };
 export type Data = Omit<WorkData, 'tasks'> & { tasks: Task[] };
@@ -57,9 +57,16 @@ export const permitted = (work: Collaboration, actor: Employee) => actor.admin |
 export const canManage = (work: Collaboration, actor: Employee) => actor.admin || actor.id === work.publisher;
 export const readyFor = (task: Task, actor: Employee) => task.collaboration?.publisher === actor.id
   ? task.collaboration.assignments.filter(item => item.progress === 100 && !item.confirmation).length : 0;
-export const isUnread = (work: Collaboration, actor: Employee) => Boolean(
-  work.latest && work.latest.author !== actor.id && followsReadCursor(work.latest.id, work.seen),
-);
+export function isUnread(work: Collaboration, actor: Employee) {
+  const latest = work.latest?.author !== actor.id ? work.latest?.id : undefined;
+  return [latest, work.latestIncomingId].some(id => Boolean(id && followsReadCursor(id, work.seen)));
+}
+
+export function preserveIncoming(work: Collaboration, previous: Collaboration | undefined, actor: Employee): Collaboration {
+  if (work.latestIncomingId !== undefined || !previous) return work;
+  const earlier = previous.latest && previous.latest.author !== actor.id ? previous.latest.id : previous.latestIncomingId;
+  return earlier && followsReadCursor(earlier, work.seen) ? { ...work, latestIncomingId: earlier } : work;
+}
 export function followsReadCursor(event: string, seen?: string) {
   if (event === seen) return false;
   return !seen || !/^\d+$/.test(event) || !/^\d+$/.test(seen) || BigInt(event) > BigInt(seen);
@@ -111,8 +118,9 @@ export function addFeedback(task: Task, actor: Employee, recipient: string | nul
     confirmation: confirming ? { by: actor.id, at: event.at } : undefined,
   } : !recipient && !item.confirmation ? { ...item, version: item.version + 1 } : item);
   const done = task.done || (assignments.length > 0 && assignments.every(item => item.confirmation));
+  const earlier = work.latest && work.latest.author !== actor.id ? work.latest.id : work.latestIncomingId;
   return { ...task, done, collaboration: { ...work, assignments, count: work.count + 1,
-    latest: event, confirmed: confirming ? event : work.confirmed } };
+    latest: event, latestIncomingId: earlier, confirmed: confirming ? event : work.confirmed } };
 }
 
 export const formatTime = (value: string) => new Intl.DateTimeFormat('zh-CN', {

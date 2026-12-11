@@ -1,6 +1,7 @@
 import { Outlet } from 'react-router-dom';
 import { type TouchEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from '../components/Header';
+import { LiveNotifications } from '../components/LiveNotifications';
 import { Sidebar } from '../components/Sidebar';
 import { PullToRefreshContext, type PullToRefreshHandler } from '../hooks/usePullToRefresh';
 
@@ -90,6 +91,7 @@ export function AppLayout() {
 
   return (
     <PullToRefreshContext.Provider value={registerPullToRefresh}>
+      <LiveNotifications>
       <div className={`${sidebarCollapsed ? 'app-shell sidebar-collapsed' : 'app-shell'}${mobileSidebarOpen ? ' mobile-sidebar-open' : ''}`}>
         <button className="mobile-sidebar-backdrop" type="button" aria-label="关闭菜单" onClick={() => setMobileSidebarOpen(false)} />
         <Sidebar
@@ -125,6 +127,7 @@ export function AppLayout() {
           </main>
         </div>
       </div>
+      </LiveNotifications>
     </PullToRefreshContext.Provider>
   );
 }

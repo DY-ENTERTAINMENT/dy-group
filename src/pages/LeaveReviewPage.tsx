@@ -1,3 +1,4 @@
+import { NotificationRecordDot } from '../components/NotificationState';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { CheckCircle2, XCircle } from 'lucide-react';
 import { SystemModal } from '../components/SystemModal';
@@ -250,7 +251,7 @@ export function LeaveReviewPage({ initialSection, embedded = false, onPendingCou
                     {leaveTypeLabels[request.leave_type]} · {formatLeaveDate(request)}
                   </small>
                 </span>
-                <em>{leaveStatusLabels[request.status]}</em>
+                <em>{leaveStatusLabels[request.status]}<NotificationRecordDot menu="leave-balance-management" record={request.id} tab="leave" /></em>
               </button>
             ))}
           </div>
@@ -260,7 +261,7 @@ export function LeaveReviewPage({ initialSection, embedded = false, onPendingCou
       {view === 'pending' && initialSection !== 'leave' ? <div className="staff-list-panel">
         <div className="list-header"><div><span>待审批</span><h3>{replacementLeaveRequests.length + replacementChanges.length} 条调休申请</h3></div></div>
         <div className="holiday-review-filters"><input type="search" value={employeeSearch} onChange={(event) => setEmployeeSearch(event.target.value)} placeholder="搜索员工姓名或工号" aria-label="员工搜索" /></div>
-        {loading ? <div className="table-state">正在读取调休申请...</div> : filteredReplacementLeaveRequests.length + filteredReplacementChanges.length === 0 ? <div className="table-state">暂无待审核调休申请。</div> : <div className="registration-list">{filteredReplacementLeaveRequests.map((request) => <button key={`leave-${request.id}`} className="registration-item" type="button" onClick={() => openReview(request)}><span><strong>{request.employee?.full_name ?? '未关联员工'}</strong><small>{leaveTypeLabels[request.leave_type]} · {formatLeaveDate(request)}</small></span><em>{leaveStatusLabels[request.status]}</em></button>)}{filteredReplacementChanges.map((change) => <button key={`change-${change.id}`} className="registration-item" type="button" onClick={() => { setSelectedReplacementChange(change); setReviewNote(''); setError(''); }}><span><strong>{replacementWorkChangeLabels[change.change_type]}</strong><small>原补班：{change.original_makeup_date} · 员工：{change.employee?.full_name ?? '未关联员工'}{change.employee?.employee_code ? `（${change.employee.employee_code}）` : ''}</small></span><em>待审核</em></button>)}</div>}
+        {loading ? <div className="table-state">正在读取调休申请...</div> : filteredReplacementLeaveRequests.length + filteredReplacementChanges.length === 0 ? <div className="table-state">暂无待审核调休申请。</div> : <div className="registration-list">{filteredReplacementLeaveRequests.map((request) => <button key={`leave-${request.id}`} className="registration-item" type="button" onClick={() => openReview(request)}><span><strong>{request.employee?.full_name ?? '未关联员工'}</strong><small>{leaveTypeLabels[request.leave_type]} · {formatLeaveDate(request)}</small></span><em>{leaveStatusLabels[request.status]}<NotificationRecordDot menu="leave-balance-management" record={request.id} tab="replacement" /></em></button>)}{filteredReplacementChanges.map((change) => <button key={`change-${change.id}`} className="registration-item" type="button" onClick={() => { setSelectedReplacementChange(change); setReviewNote(''); setError(''); }}><span><strong>{replacementWorkChangeLabels[change.change_type]}</strong><small>原补班：{change.original_makeup_date} · 员工：{change.employee?.full_name ?? '未关联员工'}{change.employee?.employee_code ? `（${change.employee.employee_code}）` : ''}</small></span><em>待审核<NotificationRecordDot menu="leave-balance-management" record={change.id} tab="replacement" /></em></button>)}</div>}
       </div> : null}
 
       {view === 'history' ? <HistoryPanel

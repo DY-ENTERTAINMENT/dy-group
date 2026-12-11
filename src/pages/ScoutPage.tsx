@@ -1,3 +1,4 @@
+import { NotificationTargetDot, SeenResourceNotifications } from '../components/NotificationState';
 ﻿import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, ChevronRight, Edit3, Layers, MessageSquarePlus, Plus, RefreshCw, Search, UsersRound, X } from 'lucide-react';
 import { MonthSelect } from '../components/MonthSelect';
@@ -2072,7 +2073,7 @@ function CreatorTable({ creatorGroups, showScout, onView, quickFilters }: { crea
           {creatorGroups.map((group) => (
             <tr key={group.id} className="creator-profile-row">
               <td>
-                <strong className="creator-row-name">{group.displayName}</strong>
+                <strong className="creator-row-name">{group.displayName}<NotificationTargetDot targets={group.profiles.map(item => ({ menu: 'scout-streamer-stats', record: item.id }))} /></strong>
                 <CreatorRegistrationBadge profiles={group.profiles} quickFilters={quickFilters} />
                 <CreatorManagementBadges creator={group.profiles[0]} entityLevel quickFilters={quickFilters} />
               </td>
@@ -2122,7 +2123,7 @@ function CreatorMobileCard({ group, showScout, onView, quickFilters }: { group: 
     <article className="creator-mobile-card">
       <header className="creator-mobile-card-header">
         <div className="creator-mobile-card-identity">
-          <strong className="creator-row-name">{group.displayName}</strong>
+          <strong className="creator-row-name">{group.displayName}<NotificationTargetDot targets={group.profiles.map(item => ({ menu: 'scout-streamer-stats', record: item.id }))} /></strong>
           <CreatorRegistrationBadge profiles={group.profiles} quickFilters={quickFilters} />
         </div>
         <CreatorStatusBadge status={group.status} onQuickFilter={quickFilters.onStatus} />
@@ -2323,6 +2324,7 @@ function CreatorDetailDrawer({
           <div>
             <span>主播资料</span>
             <h3>{group.displayName}</h3>
+            {group.profiles.map(item => <SeenResourceNotifications key={item.id} menu="scout-streamer-stats" record={item.id} sources={['creator-scout', 'creator-collaborator']} />)}
           </div>
           <div className="creator-drawer-header-actions">
             <CreatorStatusBadge status={group.status} />

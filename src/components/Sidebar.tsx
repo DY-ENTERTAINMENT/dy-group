@@ -1,3 +1,4 @@
+import { NotificationTargetDot, useAuthoritativeNotifications, useNotificationCounts } from './NotificationState';
 import { useMemo, useState } from 'react';
 import {
   Briefcase,
@@ -115,7 +116,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNavigate }: SidebarPro
           return (
             <div className="nav-section" key={sectionName}>
               <button
-                className="nav-toggle"
+                className="nav-toggle notification-nav-item"
                 type="button"
                 title={collapsed ? sectionDisplayName : undefined}
                 onClick={() => toggleSection(sectionName)}
@@ -123,6 +124,8 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNavigate }: SidebarPro
                 <span className="nav-chevron">{sectionExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>
                 {SectionIcon ? <SectionIcon className="nav-menu-icon" size={20} /> : null}
                 <span>{sectionDisplayName}</span>
+                <NotificationTargetDot targets={[...section.items, ...Object.values(section.groups).flat()]
+                  .filter(item => !item.disabled).map(item => ({ menu: item.key, surface: 'navigation' }))} />
               </button>
 
               {sectionExpanded ? (
@@ -141,7 +144,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNavigate }: SidebarPro
                     return (
                       <div className="nav-group" key={groupName}>
                         <button
-                          className={onlyDisabledPlaceholder ? 'nav-group-toggle muted' : 'nav-group-toggle'}
+                          className={onlyDisabledPlaceholder ? 'nav-group-toggle muted' : 'nav-group-toggle notification-nav-item'}
                           type="button"
                           title={collapsed ? groupName : undefined}
                           onClick={() => {
@@ -156,6 +159,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNavigate }: SidebarPro
                           </span>
                           {GroupIcon ? <GroupIcon className="nav-menu-icon" size={18} /> : null}
                           <span>{groupName}</span>
+                          <NotificationTargetDot targets={items.filter(item => !item.disabled).map(item => ({ menu: item.key, surface: 'navigation' }))} />
                         </button>
 
                         {groupExpanded && !onlyDisabledPlaceholder ? (
@@ -199,6 +203,7 @@ function SidebarLink({
   onNavigate?: () => void;
 }) {
   const Icon = item.icon;
+  const authoritative = useAuthoritativeNotifications();
 
   if (item.key === 'leave-balance-management') {
     return <LeaveManagementSidebarLink item={item} collapsed={collapsed} nested={nested} onNavigate={onNavigate} />;
@@ -219,12 +224,13 @@ function SidebarLink({
       title={collapsed ? item.label : undefined}
       onClick={onNavigate}
       className={({ isActive }) => {
-        const baseClass = nested ? 'nav-link nested' : 'nav-link';
+        const baseClass = nested ? 'nav-link nested notification-nav-item' : 'nav-link notification-nav-item';
         return isActive ? `${baseClass} active` : baseClass;
       }}
     >
       <Icon size={nested ? 18 : 20} />
-      <span>{item.label}{item.key === 'attendance-management' ? <AttendanceSidebarBadge /> : null}</span>
+      <span>{item.label}{!authoritative && item.key === 'attendance-management' ? <AttendanceSidebarBadge /> : null}</span>
+      <NotificationTargetDot targets={[{ menu: item.key, surface: 'navigation' }]} />
     </NavLink>
   );
 }
@@ -233,18 +239,24 @@ function LeaveManagementSidebarLink({ item, collapsed, nested, onNavigate }: {
   item: (typeof menuItems)[number]; collapsed: boolean; nested: boolean; onNavigate?: () => void;
 }) {
   const permissions = usePermissions();
-  const { total, preferredTab } = useLeavePendingApprovalCount(permissions.canUse('leave-review'));
+  const authoritative = useAuthoritativeNotifications();
+  const { total, preferredTab } = useLeavePendingApprovalCount(!authoritative && permissions.canUse('leave-review'));
+  const leave = useNotificationCounts([{ menu: item.key, tab: 'leave' }]).pending;
+  const replacement = useNotificationCounts([{ menu: item.key, tab: 'replacement' }]).pending;
   const Icon = item.icon;
-  const to = preferredTab === 'replacement' ? '/hr/leave-balances?tab=replacement' : item.path;
+  const preferReplacement = authoritative ? !leave && replacement > 0 : preferredTab === 'replacement';
+  const to = preferReplacement ? '/hr/leave-balances?tab=replacement' : item.path;
 
   if (item.disabled) {
     return <span className={nested ? 'nav-link nested muted' : 'nav-link muted'} title={collapsed ? item.label : undefined}><Icon size={nested ? 18 : 20} /><span>{item.label}</span></span>;
   }
 
   return <NavLink to={to} title={collapsed ? item.label : undefined} onClick={onNavigate} className={({ isActive }) => {
-    const baseClass = nested ? 'nav-link nested' : 'nav-link';
+    const baseClass = nested ? 'nav-link nested notification-nav-item' : 'nav-link notification-nav-item';
     return isActive ? `${baseClass} active` : baseClass;
-  }}><Icon size={nested ? 18 : 20} /><span>{item.label}{total ? <span className="outgoing-notification-badge sidebar-outgoing-notification-badge" aria-label={`${total} 个待审批假期申请`}>{formatPendingCount(total)}</span> : null}</span></NavLink>;
+  }}><Icon size={nested ? 18 : 20} /><span>{item.label}{!authoritative && total ? <span className="outgoing-notification-badge sidebar-outgoing-notification-badge" aria-label={`${total} 个待审批假期申请`}>{formatPendingCount(total)}</span> : null}</span>
+    <NotificationTargetDot targets={[{ menu: item.key, surface: 'navigation' }]} />
+  </NavLink>;
 }
 
 function formatPendingCount(count: number) {

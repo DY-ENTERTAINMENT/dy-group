@@ -69,6 +69,7 @@ export type AdjustmentRequest = {
   content: string | null;
   status: AdjustmentStatus;
   created_at: string;
+  reviewed_at: string | null;
   creator: Pick<CreatorProfile, 'id' | 'creator_name' | 'platform_account' | 'platform_user_id'> | null;
 };
 
@@ -78,7 +79,6 @@ export type AdjustmentReviewRequest = AdjustmentRequest & {
   requester_profile_id: string;
   requester_employee_id: string | null;
   reviewed_by: string | null;
-  reviewed_at: string | null;
   review_note: string | null;
   requester: AdjustmentEmployee | null;
   reviewer: { id: string; full_name: string | null; nickname: string | null; email: string | null } | null;

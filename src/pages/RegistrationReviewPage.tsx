@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CheckCircle2, Search, UserCheck, XCircle } from 'lucide-react';
 import { SystemModal } from '../components/SystemModal';
+import { NotificationRecordDot } from '../components/NotificationState';
 import { usePermissions } from '../hooks/usePermissions';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import {
@@ -185,7 +186,7 @@ export function RegistrationReviewPage() {
             {filteredRegistrations.map((registration) => (
               <button key={registration.id} className="registration-item" type="button" onClick={() => openReview(registration)}>
                 <span>
-                  <strong>{registration.full_name}</strong>
+                  <strong>{registration.full_name}<NotificationRecordDot menu="registration-review" record={registration.id} /></strong>
                   <small>{registration.email}</small>
                 </span>
                 <em>{formatDateTime(registration.created_at)}</em>

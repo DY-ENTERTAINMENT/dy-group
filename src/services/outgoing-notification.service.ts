@@ -14,12 +14,13 @@ export function notifyOutgoingRealDataChanged() {
  * mutation broadcasts this local browser event. The database RPC remains the
  * authority for scope and de-duplication.
  */
-export function useOutgoingPendingApprovalCount() {
+export function useOutgoingPendingApprovalCount(enabled = true) {
   const localPreview = isOutgoingLocalPreviewEnabled();
   const mode = getOutgoingDataMode(localPreview);
   const [count, setCount] = useState(() => mode === 'local-preview' ? outgoingLocalPreviewService.getPendingCount() : 0);
 
   const refresh = useCallback(async () => {
+    if (!enabled) return;
     if (mode === 'local-preview') {
       setCount(outgoingLocalPreviewService.getPendingCount());
       return;
@@ -41,9 +42,10 @@ export function useOutgoingPendingApprovalCount() {
       // a stale fixed number when the real service is unavailable.
       setCount(0);
     }
-  }, [mode]);
+  }, [enabled, mode]);
 
   useEffect(() => {
+    if (!enabled) return;
     void refresh();
     if (mode === 'local-preview') return outgoingLocalPreviewService.subscribe(() => void refresh());
     if (mode === 'real') {
@@ -51,7 +53,7 @@ export function useOutgoingPendingApprovalCount() {
       return () => window.removeEventListener(outgoingChangedEvent, refresh);
     }
     return undefined;
-  }, [mode, refresh]);
+  }, [enabled, mode, refresh]);
 
-  return { count, refresh, mode };
+  return { count: enabled ? count : 0, refresh, mode };
 }

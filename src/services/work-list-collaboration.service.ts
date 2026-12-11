@@ -24,6 +24,7 @@ type SharedRow = {
   note: string; priority: string; completed: boolean; people: PersonRow[];
   requires_confirmation?: boolean;
   latest: EventRow | null; event_count: number; seen: string | null;
+  latest_incoming_id?: string | null;
 };
 type LayoutRow = {
   id: string; kind: 'task' | 'category' | 'inbox'; bucket: 'category' | 'incoming' | 'independent' | null;
@@ -67,7 +68,7 @@ function toFeedback(row: EventRow): Feedback {
 function collaboration(row: SharedRow): Collaboration {
   return {
     publisher: row.publisher, requiresConfirmation: row.requires_confirmation, latest: row.latest ? toFeedback(row.latest) : undefined,
-    count: row.event_count, seen: row.seen ?? undefined,
+    count: row.event_count, seen: row.seen ?? undefined, latestIncomingId: row.latest_incoming_id,
     viewers: row.people.filter(person => person.role === 'viewer').map(person => person.profile_id),
     assignments: row.people.filter(person => person.role === 'assignee').map(person => ({
       employee: person.profile_id, progress: person.progress, version: 0, updatedAt: person.updated_at, canView: person.can_view,

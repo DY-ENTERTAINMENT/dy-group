@@ -1,3 +1,4 @@
+import { NotificationTargetDot } from '../components/NotificationState';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
@@ -291,8 +292,8 @@ export function LeaveBalanceManagementPage() {
   return (
     <section className="leave-balance-management-page">
       <div className="holiday-management-tabs" role="tablist" aria-label="假期管理功能">
-        <button className={`holiday-management-tab leave${activeTab === 'leave' ? ' active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'leave'} onClick={() => selectTab('leave')} disabled={!canViewReviews}>请假审批 <b>{pendingCounts.leave}</b></button>
-        <button className={`holiday-management-tab replacement${activeTab === 'replacement' ? ' active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'replacement'} onClick={() => selectTab('replacement')} disabled={!canViewReviews}>调休审批 <b>{pendingCounts.replacement}</b></button>
+        <button className={`holiday-management-tab leave${activeTab === 'leave' ? ' active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'leave'} onClick={() => selectTab('leave')} disabled={!canViewReviews}>请假审批 <b>{pendingCounts.leave}</b><NotificationTargetDot targets={[{ menu: 'leave-balance-management', tab: 'leave' }]} /></button>
+        <button className={`holiday-management-tab replacement${activeTab === 'replacement' ? ' active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'replacement'} onClick={() => selectTab('replacement')} disabled={!canViewReviews}>调休审批 <b>{pendingCounts.replacement}</b><NotificationTargetDot targets={[{ menu: 'leave-balance-management', tab: 'replacement' }]} /></button>
         <button className={`holiday-management-tab balance${activeTab === 'balance' ? ' active' : ''}`} type="button" role="tab" aria-selected={activeTab === 'balance'} onClick={() => selectTab('balance')} disabled={!canViewBalances}>假期额度</button>
       </div>
       {activeTab === 'leave' || activeTab === 'replacement' ? (
