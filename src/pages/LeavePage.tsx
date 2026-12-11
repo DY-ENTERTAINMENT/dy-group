@@ -663,7 +663,7 @@ function ReplacementWorkChangeModal({ request, currentMakeupDate, values, saving
 
 function LeaveRequestTable({ changes, auxiliaryReady, requests, pendingSourceIds, effectiveMakeupDatesBySource, clockInDates, onChangeRequest }: { changes: Awaited<ReturnType<typeof replacementWorkChangeService.listMyChanges>>; auxiliaryReady: boolean; requests: LeaveRequestItem[]; pendingSourceIds: Set<string>; effectiveMakeupDatesBySource: Map<string, string>; clockInDates: Set<string>; onChangeRequest: (request: LeaveRequestItem) => void }) {
   const isMobile = useMobileLeaveRequestLayout();
-  const authoritative = useAuthoritativeNotifications();
+  const authoritative = useAuthoritativeNotifications('replacement-result');
   const renderChangeResults = (request: LeaveRequestItem) => authoritative && changes.filter(change =>
     change.source_replacement_leave_request_id === request.id && change.reviewed_at
     && (change.status === 'approved' || change.status === 'rejected')).map(change => (

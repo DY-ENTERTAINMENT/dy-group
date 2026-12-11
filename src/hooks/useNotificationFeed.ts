@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { NotificationSignal } from '../components/NotificationState';
 import { notificationChangedEvent, type NotificationRow } from '../services/notification-contract';
-import { notificationService } from '../services/notification.service';
+import { notificationService, type NotificationSnapshot } from '../services/notification.service';
 import { createNotificationLeadership, notificationPollDelay } from '../services/notification-polling';
 
 const refreshFloor = 6_000;
 const maxReadBatch = 80;
 const empty: NotificationSignal[] = [];
-type Feed = { mode: 'loading' | 'ready' | 'legacy' | 'error'; signals: NotificationSignal[]; menu: string | null; scope: unknown };
-const start: Feed = { mode: 'loading', signals: empty, menu: null, scope: null };
+const emptySources: string[] = [];
+type Feed = {
+  mode: 'loading' | 'ready' | 'legacy' | 'error';
+  signals: NotificationSignal[];
+  coveredSources: string[];
+  menu: string | null;
+  scope: unknown;
+};
+const start: Feed = { mode: 'loading', signals: empty, coveredSources: emptySources, menu: null, scope: null };
 
 export function useNotificationFeed(userId: string | undefined, menu: string | null, enabled: boolean, features: string[], scope: unknown) {
   const [feed, setFeed] = useState<Feed>(start);
@@ -16,7 +23,7 @@ export function useNotificationFeed(userId: string | undefined, menu: string | n
   const refreshMenu = useRef(() => {});
   const activeMenu = useRef(menu);
   const requests = useRef({ queue: new Map<string, NotificationRow>(), timer: 0, generation: 0 });
-  const cached = useRef<{ menu: string | null; etag: string; signals: NotificationSignal[] }>();
+  const cached = useRef<NotificationSnapshot & { menu: string | null }>();
   const lastRead = useRef(0);
 
   useEffect(() => {
@@ -40,6 +47,7 @@ export function useNotificationFeed(userId: string | undefined, menu: string | n
   useEffect(() => {
     if (!enabled || !userId) return;
     const actor = userId;
+    const generation = requests.current.generation;
     let stopped = false;
     let inFlight = false;
     let requested = false;
@@ -73,30 +81,31 @@ export function useNotificationFeed(userId: string | undefined, menu: string | n
       requestController = controller;
       try {
         const result = await notificationService.summary(actor, targetMenu, previous?.etag ?? null, features, controller.signal);
-        if (stopped || currentLease !== lease || !visible()) return;
+        if (stopped || currentLease !== lease || generation !== requests.current.generation || !visible()) return;
         if (result.mode === 'ready') {
-          cached.current = { menu: targetMenu, etag: result.etag, signals: result.signals };
-          setFeed({ mode: 'ready', signals: result.signals, menu: targetMenu, scope });
+          const { etag, signals, coveredSources } = result;
+          cached.current = { menu: targetMenu, etag, signals, coveredSources };
+          setFeed({ mode: 'ready', signals, coveredSources, menu: targetMenu, scope });
         } else if (result.mode === 'unchanged' && previous) {
-          setFeed({ mode: 'ready', signals: previous.signals, menu: targetMenu, scope });
+          setFeed({ mode: 'ready', signals: previous.signals, coveredSources: previous.coveredSources, menu: targetMenu, scope });
         } else {
           cached.current = undefined;
-          setFeed({ mode: result.mode === 'unchanged' ? 'error' : 'legacy', signals: empty, menu: targetMenu, scope });
+          setFeed({ ...start, mode: result.mode === 'unchanged' ? 'error' : 'legacy', menu: targetMenu, scope });
         }
-        unavailable = result.mode === 'missing' || result.mode === 'disabled';
+        unavailable = result.mode === 'missing' || result.mode === 'disabled' || result.mode === 'unsupported';
         failures = 0;
         failureRetryAt = 0;
         probeAfter = unavailable ? Date.now() + notificationPollDelay(0, true) : 0;
         retryAt = 0;
         channel?.postMessage({ type: 'backoff', until: 0 });
       } catch {
-        if (stopped || currentLease !== lease || !visible()) return;
+        if (stopped || currentLease !== lease || generation !== requests.current.generation || !visible()) return;
         unavailable = false;
         failures++;
         cached.current = undefined;
         retryAt = failureRetryAt = Date.now() + notificationPollDelay(failures, false);
         channel?.postMessage({ type: 'backoff', until: failureRetryAt });
-        setFeed({ mode: 'error', signals: empty, menu: targetMenu, scope });
+        setFeed({ ...start, mode: 'error', menu: targetMenu, scope });
       } finally {
         inFlight = false;
         requestController = undefined;
@@ -186,15 +195,21 @@ export function useNotificationFeed(userId: string | undefined, menu: string | n
     if (!enabled || !userId || document.hidden || !rows.length) return;
     const actor = userId;
     const state = requests.current;
-    for (const row of rows) state.queue.set(JSON.stringify([row.source, row.record, row.version]), row);
-    if (state.timer) return;
+    const covered = cached.current?.coveredSources;
+    for (const row of rows) {
+      if (covered?.includes(row.source)) state.queue.set(JSON.stringify([row.source, row.record, row.version]), row);
+    }
+    if (state.timer || !state.queue.size) return;
     const generation = state.generation;
     async function flush() {
       if (state.generation !== generation) return;
       const batch = [...state.queue.entries()].slice(0, maxReadBatch);
       for (const [key] of batch) state.queue.delete(key);
+      const covered = cached.current?.coveredSources;
+      const eligible = batch.map(([, row]) => row).filter(row => covered?.includes(row.source));
       try {
-        await notificationService.markRead(actor, batch.map(([, row]) => row), features);
+        if (!eligible.length) return;
+        await notificationService.markRead(actor, eligible, features);
         if (state.generation === generation) refresh.current();
       } catch {
         // A failed receipt remains unread; reopening the detail can retry it.
@@ -208,9 +223,11 @@ export function useNotificationFeed(userId: string | undefined, menu: string | n
     state.timer = window.setTimeout(() => void flush(), Math.max(140, lastRead.current + 250 - Date.now()));
   }, [enabled, features, userId]);
 
+  const current = enabled && feed.scope === scope ? feed : start;
   return {
-    mode: enabled && feed.scope === scope ? feed.mode : 'loading',
-    signals: enabled && feed.scope === scope ? (feed.menu === menu ? feed.signals : feed.signals.filter(signal => signal.summary)) : empty,
+    mode: current.mode,
+    coveredSources: current.coveredSources,
+    signals: current.menu === menu ? current.signals : current.signals.filter(signal => signal.summary),
     mark,
   };
 }

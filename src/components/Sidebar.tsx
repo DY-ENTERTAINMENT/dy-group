@@ -16,6 +16,7 @@ import { NavLink } from 'react-router-dom';
 import { menuItems, toolGroupOrder } from '../routes/menu';
 import logoUrl from '../assets/logo.png';
 import { usePermissions } from '../hooks/usePermissions';
+import { workTimeReviewNotification } from '../services/notification-contract';
 import { useOutgoingPendingApprovalCount } from '../services/outgoing-notification.service';
 import { useLeavePendingApprovalCount } from '../hooks/useLeavePendingApprovalCount';
 import { useWorkTimeAdjustmentPendingCount } from '../hooks/useWorkTimeAdjustmentPendingCount';
@@ -125,7 +126,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNavigate }: SidebarPro
                 {SectionIcon ? <SectionIcon className="nav-menu-icon" size={20} /> : null}
                 <span>{sectionDisplayName}</span>
                 <NotificationTargetDot targets={[...section.items, ...Object.values(section.groups).flat()]
-                  .filter(item => !item.disabled).map(item => ({ menu: item.key, surface: 'navigation' }))} />
+                  .filter(item => !item.disabled).map(item => ({ menu: item.key }))} />
               </button>
 
               {sectionExpanded ? (
@@ -159,7 +160,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, onNavigate }: SidebarPro
                           </span>
                           {GroupIcon ? <GroupIcon className="nav-menu-icon" size={18} /> : null}
                           <span>{groupName}</span>
-                          <NotificationTargetDot targets={items.filter(item => !item.disabled).map(item => ({ menu: item.key, surface: 'navigation' }))} />
+                          <NotificationTargetDot targets={items.filter(item => !item.disabled).map(item => ({ menu: item.key }))} />
                         </button>
 
                         {groupExpanded && !onlyDisabledPlaceholder ? (
@@ -203,7 +204,6 @@ function SidebarLink({
   onNavigate?: () => void;
 }) {
   const Icon = item.icon;
-  const authoritative = useAuthoritativeNotifications();
 
   if (item.key === 'leave-balance-management') {
     return <LeaveManagementSidebarLink item={item} collapsed={collapsed} nested={nested} onNavigate={onNavigate} />;
@@ -229,8 +229,8 @@ function SidebarLink({
       }}
     >
       <Icon size={nested ? 18 : 20} />
-      <span>{item.label}{!authoritative && item.key === 'attendance-management' ? <AttendanceSidebarBadge /> : null}</span>
-      <NotificationTargetDot targets={[{ menu: item.key, surface: 'navigation' }]} />
+      <span>{item.label}{item.key === 'attendance-management' ? <AttendanceSidebarBadge /> : null}</span>
+      <NotificationTargetDot targets={[{ menu: item.key }]} />
     </NavLink>
   );
 }
@@ -239,7 +239,7 @@ function LeaveManagementSidebarLink({ item, collapsed, nested, onNavigate }: {
   item: (typeof menuItems)[number]; collapsed: boolean; nested: boolean; onNavigate?: () => void;
 }) {
   const permissions = usePermissions();
-  const authoritative = useAuthoritativeNotifications();
+  const authoritative = useAuthoritativeNotifications('leave-approval');
   const { total, preferredTab } = useLeavePendingApprovalCount(!authoritative && permissions.canUse('leave-review'));
   const leave = useNotificationCounts([{ menu: item.key, tab: 'leave' }]).pending;
   const replacement = useNotificationCounts([{ menu: item.key, tab: 'replacement' }]).pending;
@@ -255,7 +255,7 @@ function LeaveManagementSidebarLink({ item, collapsed, nested, onNavigate }: {
     const baseClass = nested ? 'nav-link nested notification-nav-item' : 'nav-link notification-nav-item';
     return isActive ? `${baseClass} active` : baseClass;
   }}><Icon size={nested ? 18 : 20} /><span>{item.label}{!authoritative && total ? <span className="outgoing-notification-badge sidebar-outgoing-notification-badge" aria-label={`${total} 个待审批假期申请`}>{formatPendingCount(total)}</span> : null}</span>
-    <NotificationTargetDot targets={[{ menu: item.key, surface: 'navigation' }]} />
+    <NotificationTargetDot targets={[{ menu: item.key }]} />
   </NavLink>;
 }
 
@@ -265,10 +265,13 @@ function formatPendingCount(count: number) {
 
 function AttendanceSidebarBadge() {
   const permissions = usePermissions();
-  const { count: outgoingCount, mode } = useOutgoingPendingApprovalCount();
-  const { count: workHoursCount } = useWorkTimeAdjustmentPendingCount(permissions.canView('work-time-adjustment'));
-  const count = outgoingCount + workHoursCount;
-  const label = mode === 'local-preview' ? `${count} 个待审批项目` : `${count} 个待审批项目`;
+  const outgoingCovered = useAuthoritativeNotifications('outgoing-approval');
+  const workHoursCovered = useAuthoritativeNotifications(workTimeReviewNotification.source);
+  const workHoursFallback = !workHoursCovered && permissions.canView('work-time-adjustment');
+  const { count: outgoingCount } = useOutgoingPendingApprovalCount(!outgoingCovered);
+  const { count: workHoursCount } = useWorkTimeAdjustmentPendingCount(workHoursFallback);
+  const count = outgoingCount + (workHoursFallback ? workHoursCount : 0);
+  const label = count + ' 个待审批项目';
   return count ? <span className="outgoing-notification-badge sidebar-outgoing-notification-badge" aria-label={label}>{count}</span> : null;
 }
 

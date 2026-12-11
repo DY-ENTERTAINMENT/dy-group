@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { NotificationDot } from './NotificationDot';
-import { NotificationTargetDot, SeenResourceNotifications, useAuthoritativeNotifications, useNotificationSource, type NotificationSignal } from './NotificationState';
+import { NotificationTargetDot, SeenResourceNotifications, useAuthoritativeNotifications } from './NotificationState';
 import type { WorkCategory as Category } from '../services/work-list-v2.service';
 import { PeoplePicker, SharedSummary, StaffOverview, WorkDetails, WorkDialog } from './WorkListCollaboration';
 import { WorkListTaskEditor } from './WorkListTaskEditor';
-import { addFeedback, assignmentStatus, canManage, employeeName, emptyPeople, followsReadCursor, formatTime, inbox, isUnread, peopleWithAccess, permitted, preserveIncoming, readyFor, removesLastUnconfirmed, requiresConfirmation, setPeople, workType,
+import { addFeedback, assignmentStatus, canManage, employeeName, emptyPeople, followsReadCursor, formatTime, inbox, peopleWithAccess, permitted, preserveIncoming, readyFor, removesLastUnconfirmed, requiresConfirmation, setPeople, workType,
   type Assignment, type CollaborationPreview, type Data, type Employee, type People, type Progress, type Task, type WorkListSaveOptions, type WorkStatus, type WorkType } from './work-list-collaboration';
 import { Check, ClipboardList, Clock, Users, ChevronDown, ChevronRight, Folder, FolderPlus, GripVertical, MessageSquare, MoreHorizontal, Plus, RefreshCw, X } from 'lucide-react';
 
@@ -27,7 +26,8 @@ function needsAssignedWork(task: Task, actor: Employee) {
 }
 
 export function WorkListV2({ backend, collaboration: previewOverride }: { backend: Backend; collaboration?: CollaborationPreview }) {
-  const authoritativeNotifications = useAuthoritativeNotifications();
+  const assignedCovered = useAuthoritativeNotifications('work-assigned');
+  const confirmationCovered = useAuthoritativeNotifications('work-confirm');
   const [serverCollaboration, setServerCollaboration] = useState<CollaborationPreview>();
   const preview = previewOverride ?? serverCollaboration;
   const preferenceOwner = useRef(previewOverride?.actor.id);
@@ -139,22 +139,18 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   const tasks = data.tasks;
   const committedTasks = saving ? confirmed.current.tasks : tasks;
   const confirmCount = preview ? tasks.reduce((count, task) => count + readyFor(task, preview.actor), 0) : 0;
-  const workSignals = useMemo(() => {
-    if (!preview || loading || error) return null;
+  const legacyPending = useMemo(() => {
+    const assigned = new Set<string>();
+    const confirmations = new Set<string>();
+    if (!preview || loading || error || (assignedCovered && confirmationCovered)) return { assigned, confirmations };
     const { actor } = preview;
-    const signals: NotificationSignal[] = [];
     for (const task of committedTasks) {
-      const work = task.collaboration;
-      if (!work || !permitted(work, actor)) continue;
-      const confirmationCount = readyFor(task, actor);
-      if (confirmationCount) signals.push({ menu: 'dashboard', tab: 'confirm', record: task.id, id: `work:confirm:${task.id}`, kind: 'pending', count: confirmationCount });
-      if (needsAssignedWork(task, actor)) signals.push({ menu: 'dashboard', tab: 'assigned', record: task.id, id: `work:assigned:${task.id}`, kind: 'pending' });
-      if (isUnread(work, actor)) signals.push({ menu: 'dashboard', tab: workType(task, actor), record: task.id, id: `work:discussion:${task.id}`, kind: 'unread' });
+      if (!task.collaboration || !permitted(task.collaboration, actor)) continue;
+      if (!confirmationCovered && readyFor(task, actor)) confirmations.add(task.id);
+      if (!assignedCovered && needsAssignedWork(task, actor)) assigned.add(task.id);
     }
-    return signals;
-  }, [preview, loading, error, committedTasks]);
-  useNotificationSource('work-list', workSignals);
-  const pendingTaskIds = new Set(workSignals?.filter(signal => signal.kind === 'pending').map(signal => signal.record));
+    return { assigned, confirmations };
+  }, [assignedCovered, confirmationCovered, preview, loading, error, committedTasks]);
   const counts = { open:tasks.filter(t=>!t.done).length, today:tasks.filter(t=>!t.done && t.date===todayMalaysia()).length, overdue:tasks.filter(t=>!t.done && t.date && t.date<todayMalaysia()).length, completed:tasks.filter(t=>t.done).length, categories:data.categories.length };
   const visible = (t:Task) => {
     if (filter === 'confirm' && preview) return readyFor(t, preview.actor) > 0;
@@ -295,9 +291,9 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
     };
     return <div className={'wv-task-wrap'+dropClass('task',t.id)} key={t.id} data-drop="task" data-id={t.id}><div className="wv-task">
     {grip({type:'task',id:t.id})}{owned && !confirmThroughCollaboration && <input type="checkbox" aria-label={`完成 ${t.title}`} checked={t.done} disabled={t.done && Boolean(t.collaboration)} title={t.done && t.collaboration ? '已完成的协作工作不能重新打开' : undefined} onChange={()=>updateTask(t.id,x=>({...x,done:!x.done}))}/>}
-    {(!owned || confirmThroughCollaboration) && t.done && <Check size={16} className="wvc-done" aria-label="已完成"/>}<button className={'wv-task-name'+(t.done?' done':'')} onClick={shared ? () => setDetailDialog(t.id) : editorForTask} aria-haspopup={shared ? 'dialog' : undefined}>{t.title}{authoritativeNotifications
-      ? <NotificationTargetDot targets={['work-assigned', 'work-confirm', 'work-shared'].map(source => ({ menu: 'dashboard', record: t.id, source }))} />
-      : <NotificationDot pending={pendingTaskIds.has(t.id)} />}</button>
+    {(!owned || confirmThroughCollaboration) && t.done && <Check size={16} className="wvc-done" aria-label="已完成"/>}<button className={'wv-task-name'+(t.done?' done':'')} onClick={shared ? () => setDetailDialog(t.id) : editorForTask} aria-haspopup={shared ? 'dialog' : undefined}>{t.title}<NotificationTargetDot
+      targets={['work-assigned', 'work-confirm', 'work-shared'].map(source => ({ menu: 'dashboard', record: t.id, source }))}
+      legacyPending={legacyPending.assigned.has(t.id) || legacyPending.confirmations.has(t.id)} /></button>
     {!shared && t.note && <button className="wv-small-icon" aria-label="查看备注" onClick={editorForTask}><MessageSquare size={15}/></button>}{t.date && <span className="wv-date">{t.date.slice(5)}</span>}{owned && t.subs.length>0 && <button className="wv-sub-toggle" onClick={()=>setExpanded(a=>isExpanded?a.filter(x=>x!==t.id):[...a,t.id])}>{t.subs.filter(s=>s.done).length}/{t.subs.length} {isExpanded?<ChevronDown size={15}/>:<ChevronRight size={15}/>}</button>}
     <div className="wv-menu-wrap"><button className="wv-small-icon" aria-label={`${t.title} 更多操作`} onClick={()=>setMenu(menu===t.id?null:t.id)}><MoreHorizontal size={18}/></button>{menu===t.id && <div className="wv-menu"><button onClick={()=>{shift(t.category?'task':'outer',t.id,-1);setMenu(null);}}>上移</button><button onClick={()=>{shift(t.category?'task':'outer',t.id,1);setMenu(null);}}>下移</button><button onClick={()=>{moveTask(t.id,null);setMenu(null);}}>移为独立工作</button>{data.categories.filter(c=>c.id!==t.category).map(c=><button key={c.id} onClick={()=>{moveTask(t.id,c.id);setMenu(null);}}>移动至 {c.name}</button>)}{owned && <button onClick={editorForTask}>编辑</button>}
     {preview && (!t.done && owned || t.collaboration && canManage(t.collaboration, preview.actor)) && <button onClick={()=>openAccess(t)}>分配与共享</button>}
@@ -320,7 +316,7 @@ export function WorkListV2({ backend, collaboration: previewOverride }: { backen
   <div className="wv-stats">
     <button type="button" className="wv-stat wv-stat-open" aria-pressed={filter==='open'} onClick={()=>setFilter('open')}><span className="wv-stat-icon" aria-hidden="true"><ClipboardList size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">待完成工作</span><div className="wv-stat-value"><strong>{counts.open}</strong><span>项</span></div></div></button>
     <button type="button" className="wv-stat wv-stat-category" aria-pressed={filter==='categories'} onClick={()=>setFilter('categories')}><span className="wv-stat-icon" aria-hidden="true"><Folder size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">工作分类</span><div className="wv-stat-value"><strong>{data.categories.length}</strong><span>个</span></div></div></button>
-    {preview && <button type="button" className="wv-stat wvc-stat-confirm" aria-pressed={filter==='confirm'} onClick={()=>setFilter('confirm')}><span className="wv-stat-icon" aria-hidden="true"><Clock size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">待我确认{authoritativeNotifications ? <NotificationTargetDot targets={[{ menu: 'dashboard', tab: 'confirm' }]} /> : <NotificationDot pending={workSignals?.some(signal => signal.tab === 'confirm')} />}</span><div className="wv-stat-value"><strong>{confirmCount}</strong><span>项</span></div></div></button>}
+    {preview && <button type="button" className="wv-stat wvc-stat-confirm" aria-pressed={filter==='confirm'} onClick={()=>setFilter('confirm')}><span className="wv-stat-icon" aria-hidden="true"><Clock size={21}/></span><div className="wv-stat-content"><span className="wv-stat-label">待我确认<NotificationTargetDot targets={[{ menu: 'dashboard', tab: 'confirm', source: 'work-confirm' }]} legacyPending={legacyPending.confirmations.size > 0} /></span><div className="wv-stat-value"><strong>{confirmCount}</strong><span>项</span></div></div></button>}
     <button type="button" className="wv-stat wv-stat-completed" aria-pressed={filter==='completed'} onClick={()=>setFilter('completed')}><span className="wv-stat-icon" aria-hidden="true"><Check size={22}/></span><div className="wv-stat-content"><span className="wv-stat-label">已完成</span><div className="wv-stat-value"><strong>{counts.completed}</strong><span>项</span></div></div></button>
   </div>
   <div className="wv-filters">{([['open','待办'],['today','今天'],['overdue','逾期'],['categories','分类'],['completed','已完成']] as const).map(([id,label])=><button key={id} className={filter===id?'active':''} onClick={()=>setFilter(id)}>{label} <span>{counts[id]}</span></button>)}</div>

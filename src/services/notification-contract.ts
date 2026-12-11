@@ -1,3 +1,19 @@
+export const notificationCoverageCapability = 'source-coverage-v1';
+
+export const workTimeReviewNotification = {
+  source: 'work-time-approval',
+  rpcMenu: 'work-time-adjustment',
+  menu: 'attendance-management',
+  tab: 'work-hours',
+} as const;
+
+export function notificationRequestMenu(menu: string | null, tab: string | null, canViewWorkTime: boolean) {
+  if (menu === workTimeReviewNotification.menu && tab === workTimeReviewNotification.tab && canViewWorkTime) {
+    return workTimeReviewNotification.rpcMenu;
+  }
+  return menu;
+}
+
 export type NotificationRow = {
   source: string;
   record: string;

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react';
 import { NotificationDot, type NotificationKind } from './NotificationDot';
 import type { NotificationRow } from '../services/notification-contract';
 
@@ -9,58 +9,33 @@ export type NotificationSignal = {
   tab?: string;
   record?: string;
   parent?: string;
-  source?: string;
+  source: string;
   version?: string;
   summary?: boolean;
   count?: number;
-  pageOnly?: boolean;
 };
 
-export type NotificationTarget = { menu: string; tab?: string; record?: string; source?: string; surface?: 'navigation' };
+export type NotificationTarget = { menu: string; tab?: string; record?: string; source?: string };
 
 const emptySignals: NotificationSignal[] = [];
+const emptyCoverage = new Set<string>();
+const discardReceipts = () => {};
 const NotificationState = createContext<{
   signals: NotificationSignal[];
-  setSource: (id: string, signals: NotificationSignal[] | null) => void;
   mark: (rows: NotificationRow[]) => void;
-  authoritative: boolean;
-}>({
-  signals: emptySignals,
-  setSource: () => {},
-  mark: () => {},
-  authoritative: false,
-});
+  coveredSources: ReadonlySet<string>;
+}>({ signals: emptySignals, mark: discardReceipts, coveredSources: emptyCoverage });
 
-export function NotificationProvider({ signals, children, enabled = true, authoritative = false, mark }: {
-  signals: NotificationSignal[]; children: ReactNode; enabled?: boolean; authoritative?: boolean;
+export function NotificationProvider({ signals, children, enabled = true, coveredSources, mark }: {
+  signals: NotificationSignal[]; children: ReactNode; enabled?: boolean; coveredSources: readonly string[];
   mark?: (rows: NotificationRow[]) => void;
 }) {
-  const [sources, setSources] = useState<Record<string, NotificationSignal[]>>({});
-  const setSource = useCallback((id: string, next: NotificationSignal[] | null) => {
-    setSources(current => {
-      if (next) return { ...current, [id]: next };
-      if (!(id in current)) return current;
-      const remaining = { ...current };
-      delete remaining[id];
-      return remaining;
-    });
-  }, []);
   const value = useMemo(() => ({
-    signals: enabled ? authoritative ? signals : [...signals, ...Object.values(sources).flat()] : emptySignals,
-    setSource,
-    mark: enabled && mark ? mark : () => {},
-    authoritative,
-  }), [authoritative, enabled, mark, signals, sources, setSource]);
+    signals: enabled ? signals : emptySignals,
+    mark: enabled && mark ? mark : discardReceipts,
+    coveredSources: enabled ? new Set(coveredSources) : emptyCoverage,
+  }), [coveredSources, enabled, mark, signals]);
   return <NotificationState.Provider value={value}>{children}</NotificationState.Provider>;
-}
-
-export function useNotificationSource(id: string, signals: NotificationSignal[] | null) {
-  const { setSource } = useContext(NotificationState);
-  useEffect(() => {
-    if (!signals) return;
-    setSource(id, signals.map(signal => ({ ...signal, pageOnly: true })));
-    return () => setSource(id, null);
-  }, [id, setSource, signals]);
 }
 
 export function useNotificationCounts(targets: NotificationTarget[]) {
@@ -70,7 +45,6 @@ export function useNotificationCounts(targets: NotificationTarget[]) {
   for (const signal of signals) {
     const key = JSON.stringify([signal.kind, signal.id]);
     if (counted.has(key) || !targets.some(target => target.menu === signal.menu
-      && !(target.surface === 'navigation' && signal.pageOnly)
       && (target.tab === undefined || target.tab === signal.tab)
       && (target.source === undefined || target.source === signal.source)
       && (target.record === undefined
@@ -118,15 +92,15 @@ export function NotificationResultDot({ menu, record, source, version }: { menu:
     onClick={() => mark([{ source, record, version }])}><NotificationDot unread /></button>;
 }
 
-export function useAuthoritativeNotifications() {
-  return useContext(NotificationState).authoritative;
+export function useAuthoritativeNotifications(source: string) {
+  return useContext(NotificationState).coveredSources.has(source);
 }
 
 export function NotificationRecordDot({ menu, record, tab, source }: NotificationTarget & { record: string }) {
   return <NotificationTargetDot targets={[{ menu, tab, record, source }]} />;
 }
 
-export function NotificationTargetDot({ targets }: { targets: NotificationTarget[] }) {
+export function NotificationTargetDot({ targets, legacyPending = false }: { targets: NotificationTarget[]; legacyPending?: boolean }) {
   const { pending, unread } = useNotificationCounts(targets);
-  return <NotificationDot pending={pending > 0} unread={unread > 0} />;
+  return <NotificationDot pending={pending > 0 || legacyPending} unread={unread > 0} />;
 }

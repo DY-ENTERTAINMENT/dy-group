@@ -61,7 +61,7 @@ export function OutgoingRealEmployeePanel({ regionId, onChanged }: EmployeePanel
   }, []);
 
   useEffect(() => { void load(); }, [load]);
-  const authoritative = useAuthoritativeNotifications();
+  const authoritative = useAuthoritativeNotifications('outgoing-result');
   const current = useMemo(() => selectCurrent(requests), [requests]);
 
   async function cancel(request: OutgoingRequestWithEvent) {

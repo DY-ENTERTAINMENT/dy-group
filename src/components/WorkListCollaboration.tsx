@@ -144,7 +144,7 @@ function FeedbackLine({ feedback, preview }: { feedback: Feedback; preview: Coll
 
 export function SharedSummary({ task, preview, open }: { task: Task; preview: CollaborationPreview; open: () => void }) {
   const work = task.collaboration!;
-  const authoritative = useAuthoritativeNotifications();
+  const authoritative = useAuthoritativeNotifications('work-discussion');
   const unreadCount = useNotificationCounts([{ menu: 'dashboard', record: task.id, source: 'work-discussion' }]).unread;
   const unread = authoritative ? unreadCount > 0 : isUnread(work, preview.actor);
   const assignments = work.assignments;
