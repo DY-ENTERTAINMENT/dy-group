@@ -15,8 +15,13 @@ async function fileDigest(file: File): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function DesignerReviewConnected({ requestId, stageId, itemId, role, handoff, paused = false }: ReviewConnectedProps) {
+export function DesignerReviewConnected(props: ReviewConnectedProps) {
+  return <ReviewConnection key={`${props.requestId}:${props.stageId}:${props.itemId}:${props.role}`} {...props} />;
+}
+
+function ReviewConnection({ requestId, stageId, itemId, role, handoff, paused = false }: ReviewConnectedProps) {
   const [snapshot, setSnapshot] = useState<ReviewSnapshot | null>(null);
+  const [readError, setReadError] = useState('');
   const [pictures, setPictures] = useState<ReviewPicture[]>([]);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -32,15 +37,42 @@ export function DesignerReviewConnected({ requestId, stageId, itemId, role, hand
   const pendingUpload = useRef<PendingUpload | null>(null);
   const pendingReplace = useRef<PendingReplace | null>(null);
   const submitId = useRef<string | null>(null);
+  const refreshSequence = useRef(0);
   const key: ReviewStageKey = { requestId, stageId, itemId };
-  const refresh = useCallback(async () => {
-    const next = await designerReviewService.readCurrent({ requestId, stageId, itemId });
-    const urls = await Promise.all(next.images.map(async image => ({ id: image.id, name: image.originalName, url: (await designerReviewService.imageUrl({ requestId, stageId, itemId }, image.id, false)).url })));
-    setSnapshot(next); setPictures(urls);
-    return next;
+
+  const loadPicture = useCallback(async (id: string, sequence: number) => {
+    const update = (patch: Partial<ReviewPicture>) => {
+      if (sequence === refreshSequence.current) {
+        setPictures(current => current.map(picture => picture.id === id ? { ...picture, ...patch } : picture));
+      }
+    };
+    update({ url: '', error: undefined });
+    try {
+      const link = await designerReviewService.imageUrl({ requestId, stageId, itemId }, id, false);
+      update({ url: link.url });
+    } catch {
+      update({ error: '图片链接读取失败。' });
+    }
   }, [requestId, stageId, itemId]);
+
+  const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
+    const next = await designerReviewService.readCurrent({ requestId, stageId, itemId }).catch(reason => {
+      if (sequence === refreshSequence.current) {
+        setSnapshot(null);
+        setPictures([]);
+        setReadError(reason instanceof Error ? reason.message : '审核资料读取失败。');
+      }
+      throw reason;
+    });
+    if (sequence !== refreshSequence.current) throw new Error('审核资料已刷新。');
+    setSnapshot(next);
+    setReadError('');
+    setPictures(next.images.map(image => ({ id: image.id, name: image.originalName, url: '' })));
+    for (const image of next.images) void loadPicture(image.id, sequence);
+    return next;
+  }, [requestId, stageId, itemId, loadPicture]);
   useEffect(() => {
-    let active = true;
     setSnapshot(null); setPictures([]); setError(''); setRecoveryBlocked(false); pendingDelete.current = null; setHasPendingDelete(false); pendingUpload.current = null; setHasPendingUpload(false); pendingReplace.current = null; setHasPendingReplace(false); submitId.current = null;
     try {
       const saved = sessionStorage.getItem(`designer-review-delete:${requestId}:${stageId}:${itemId}`);
@@ -60,9 +92,9 @@ export function DesignerReviewConnected({ requestId, stageId, itemId, role, hand
       const savedReplace = sessionStorage.getItem(`designer-review-replace:${requestId}:${stageId}:${itemId}`);
       if (savedReplace) { const value = JSON.parse(savedReplace) as PendingReplace; if (typeof value.imageId !== 'string' || typeof value.registered !== 'boolean') throw new Error('Invalid replacement'); pendingReplace.current = value; setHasPendingReplace(true); }
     } catch { setRecoveryBlocked(true); setError('无法读取待处理操作，请联系管理员核对。'); }
-    void refresh().catch(reason => { if (active) setError(reason instanceof Error ? reason.message : '读取失败。'); });
+    void refresh().catch(() => {});
     const timer = window.setInterval(() => { if (!lock.current) void refresh().catch(() => {}); }, 45_000);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { ++refreshSequence.current; window.clearInterval(timer); };
   }, [refresh, requestId, stageId, itemId]);
   async function run(action: () => Promise<void>, requiredRole: 'designer' | 'agent' = 'designer') {
     if (lock.current) return;
@@ -127,17 +159,24 @@ export function DesignerReviewConnected({ requestId, stageId, itemId, role, hand
     setHasPendingDelete(false);
     try { sessionStorage.removeItem(`designer-review-delete:${requestId}:${stageId}:${itemId}`); } catch { /* Retrying the completed task is safe. */ }
   }
-  const status = snapshot?.status === 'completed' ? 'final' : snapshot?.status === 'awaiting_agent_confirmation' ? 'review' : snapshot?.status === 'revision' ? 'revision' : 'draft';
+  const status = !snapshot ? (readError ? 'unavailable' : 'loading')
+    : snapshot.status === 'completed' ? 'final'
+    : snapshot.status === 'awaiting_agent_confirmation' ? 'review'
+    : snapshot.status === 'revision' ? 'revision' : 'draft';
   return <>
     <DesignerReviewWorkspace role={role} status={status} pictures={pictures} note={note}
       submittedNote={snapshot?.submittedNote ?? null} feedback={snapshot?.latestFeedback ?? null}
       revisionCount={snapshot?.feedbackCount ?? 0} handoff={handoff}
-      disabledReason={paused ? '审核已暂停，当前只可查看。' : busy ? '正在处理…' : recoveryBlocked ? '待处理操作需要核对。' : hasPendingReplace || hasPendingDelete || hasPendingUpload ? '请先完成待恢复操作。' : !snapshot ? '正在读取或服务不可用。' : undefined}
+      disabledReason={!snapshot ? readError || '正在读取审核资料…' : paused ? '审核已暂停，当前只可查看。' : busy ? '正在处理…' : recoveryBlocked ? '待处理操作需要核对。' : hasPendingReplace || hasPendingDelete || hasPendingUpload ? '请先完成待恢复操作。' : undefined}
+      onRetryRead={readError && !busy ? () => { setReadError(''); void refresh().catch(() => {}); } : undefined}
+      onRetryPicture={picture => void loadPicture(picture.id, refreshSequence.current)}
+      onPictureError={picture => setPictures(current => current.map(entry =>
+        entry.id === picture.id && entry.url === picture.url ? { ...entry, url: '', error: '图片无法显示。' } : entry))}
       onNoteChange={setNote}
       onAdd={files => void run(async () => { let current = await refresh(); for (const file of files) { await upload(file, current.draftRevision); current = await refresh(); } })}
       onRemove={picture => void run(async () => { if (!snapshot) throw new Error('请刷新后重试。'); await remove(picture.id, snapshot.draftRevision); })}
       onReplace={(picture, file) => void run(async () => { if (!snapshot) throw new Error('请刷新后重试。'); saveReplacement({ imageId: picture.id, registered: false }); await finishReplacement(file); })}
-      onSubmit={() => void run(async () => { if (!snapshot) throw new Error('请刷新后重试。'); const operationId = submitId.current ?? crypto.randomUUID(); submitId.current = operationId; await designerReviewService.submit({ key, expectedRevision: snapshot.draftRevision, operationId, note: note || null }); submitId.current = null; })}
+      onSubmit={() => void run(async () => { if (!snapshot?.images.length) throw new Error('请先确认至少一张图片已登记。'); const operationId = submitId.current ?? crypto.randomUUID(); submitId.current = operationId; await designerReviewService.submit({ key, expectedRevision: snapshot.draftRevision, operationId, note: note || null }); submitId.current = null; })}
       onReturn={feedback => void run(async () => { if (!snapshot?.pendingSubmissionId) throw new Error('待审版本已变化。'); await designerReviewService.requestChanges({ key, expectedSubmissionId: snapshot.pendingSubmissionId, feedback }); }, 'agent')}
       onConfirm={() => void run(async () => { if (!snapshot?.pendingSubmissionId) throw new Error('待审版本已变化。'); await designerReviewService.confirmFinal({ key, expectedSubmissionId: snapshot.pendingSubmissionId }); }, 'agent')}
     />
