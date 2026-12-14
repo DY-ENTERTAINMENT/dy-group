@@ -5,9 +5,40 @@ export function flagDuplicateUids<T extends { uid: string; issue?: string }>(row
     ? { ...row, issue: [row.issue, '文件内 UID 重复'].filter(Boolean).join('；') }
     : row);
 }
-export function splitImportBatches<T>(rows: T[], limit = 500): T[][] {
-  if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid batch limit');
+export const REVENUE_RPC_MAX_ROWS = 500;
+export const REVENUE_RPC_MAX_BYTES = 512 * 1024;
+
+export type RevenueImportAmount = { uid: string; amount: string };
+
+const encoder = new TextEncoder();
+const ARRAY_OVERHEAD = 16;
+
+function rpcRowBytes({ uid, amount }: RevenueImportAmount): number {
+  // Include only fields sent to Postgres. The margin covers JSONB object,
+  // array-entry and varlena overhead beyond UTF-8 JSON.
+  return encoder.encode(JSON.stringify({ uid, amount })).byteLength + 64;
+}
+
+export function withinRevenueRpcLimits(rows: readonly RevenueImportAmount[]): boolean {
+  return rows.length > 0 && rows.length <= REVENUE_RPC_MAX_ROWS &&
+    rows.reduce((size, row) => size + rpcRowBytes(row), ARRAY_OVERHEAD) <= REVENUE_RPC_MAX_BYTES;
+}
+
+export function splitImportBatches<T extends RevenueImportAmount>(rows: readonly T[]): T[][] {
   const batches: T[][] = [];
-  for (let i = 0; i < rows.length; i += limit) batches.push(rows.slice(i, i + limit));
+  let batch: T[] = [];
+  let size = ARRAY_OVERHEAD;
+  for (const row of rows) {
+    const bytes = rpcRowBytes(row);
+    if (bytes + ARRAY_OVERHEAD > REVENUE_RPC_MAX_BYTES) throw new Error('单行数据超过服务器大小限制。');
+    if (batch.length === REVENUE_RPC_MAX_ROWS || size + bytes > REVENUE_RPC_MAX_BYTES) {
+      batches.push(batch);
+      batch = [];
+      size = ARRAY_OVERHEAD;
+    }
+    batch.push(row);
+    size += bytes;
+  }
+  if (batch.length) batches.push(batch);
   return batches;
 }

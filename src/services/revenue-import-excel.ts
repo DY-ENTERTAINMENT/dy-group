@@ -1,4 +1,32 @@
 import * as XLSX from 'xlsx';
+import { flagDuplicateUids } from './revenue-import-batch';
+
+export const REVENUE_IMPORT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const REVENUE_IMPORT_MAX_ROWS = 10_000;
+
+function checkWorkbookArchive(bytes: ArrayBuffer) {
+  const view = new DataView(bytes);
+  if (view.byteLength < 4 || view.getUint32(0, true) !== 0x04034b50) return;
+  // Check the ZIP directory before SheetJS decompresses the workbook.
+  let end = view.byteLength - 22;
+  for (; end >= Math.max(0, view.byteLength - 65_557); end--) {
+    if (view.getUint32(end, true) === 0x06054b50 && end + 22 + view.getUint16(end + 20, true) === view.byteLength) break;
+  }
+  const invalid = 'Excel 压缩内容无效或超过解析限制。';
+  if (end < Math.max(0, view.byteLength - 65_557)) throw new Error(invalid);
+  const entries = view.getUint16(end + 10, true);
+  const directoryEnd = view.getUint32(end + 12, true) + view.getUint32(end + 16, true);
+  if (entries > 1024 || directoryEnd !== end) throw new Error(invalid);
+  let cursor = view.getUint32(end + 16, true);
+  let expanded = 0;
+  for (let index = 0; index < entries; index++) {
+    if (cursor + 46 > end || view.getUint32(cursor, true) !== 0x02014b50) throw new Error(invalid);
+    expanded += view.getUint32(cursor + 24, true);
+    if (expanded > 64 * 1024 * 1024) throw new Error(invalid);
+    cursor += 46 + view.getUint16(cursor + 28, true) + view.getUint16(cursor + 30, true) + view.getUint16(cursor + 32, true);
+  }
+  if (cursor !== end) throw new Error(invalid);
+}
 
 const text = (cell: XLSX.CellObject | undefined) => String(cell?.v ?? '').trim();
 const normalize = (value: string) => value.replace(/\s+/g, '').toLowerCase();
@@ -69,4 +97,80 @@ export function assessReportPeriods(periods: ReportPeriod[], start: string, end:
   const mixed = distinct.size > 1;
   const issues = periods.map(p => p.error || (mixed ? '文件内各行数据周期不一致' : p.start !== start || p.end !== end ? `数据周期 ${p.start} 至 ${p.end} 与所选周期 ${start} 至 ${end} 不一致` : undefined));
   return { issues, actual: distinct.size === 1 && periods.every(p => !p.error) ? [...distinct][0] : '无法确认', abnormalCount: issues.filter(Boolean).length, blocked: issues.some(Boolean) };
+}
+
+export type RevenueReportRow = {
+  line: number;
+  uid: string;
+  amount: string;
+  reportUsername?: string;
+  reportPeriod?: string;
+  reportPeriodParsed?: string;
+  periodIssue?: string;
+  issue?: string;
+};
+
+export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok' | 'douyin', start: string, end: string, demo = false) {
+  if (!bytes.byteLength || bytes.byteLength > REVENUE_IMPORT_MAX_FILE_BYTES) throw new Error('文件为空或超过 10 MiB。');
+  checkWorkbookArchive(bytes);
+  const readLimit = REVENUE_IMPORT_MAX_ROWS + 32;
+  const workbook = XLSX.read(bytes, { type: 'array', raw: true, cellFormula: true, sheets: 0, sheetRows: readLimit });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  if (!sheet?.['!ref']) throw new Error('文件没有可读取的数据。');
+  const range = XLSX.utils.decode_range((sheet['!fullref'] as string | undefined) ?? sheet['!ref']);
+  const height = range.e.r - range.s.r + 1;
+  const width = range.e.c - range.s.c + 1;
+  // A CSV can hit SheetJS's row cap without a !fullref marker. Reject at
+  // the cap rather than treating a possibly truncated worksheet as complete.
+  if (range.e.r >= readLimit - 1 || width > 256 || height * width > 500_000) {
+    throw new Error('工作表范围超过解析限制，请检查报表。');
+  }
+  const headers = findImportHeaders(sheet, range, platform);
+  let rows: RevenueReportRow[] = [];
+  const periods: ReportPeriod[] = [];
+  for (let index = headers.row + 1; index <= range.e.r; index++) {
+    const cell = (column: number | undefined): XLSX.CellObject | undefined =>
+      column === undefined ? undefined : sheet[XLSX.utils.encode_cell({ r: index, c: column })];
+    const identifier = cell(headers.uid);
+    const value = cell(headers.amount);
+    const uid = text(identifier);
+    const amount = text(value);
+    const reportUsername = text(cell(headers.username));
+    const periodCell = cell(headers.period);
+    if (!uid && !amount && !reportUsername && !text(periodCell)) {
+      let hasData = false;
+      for (let column = range.s.c; column <= range.e.c && !hasData; column++) {
+        const entry = cell(column);
+        hasData = !!(entry?.f || text(entry));
+      }
+      if (!hasData) continue;
+    }
+
+    const issues: string[] = [];
+    if (!uid) issues.push('UID 为空');
+    else if (platform === 'tiktok' && uid === '主播已退会') issues.push('主播已退会，不可保存');
+    else if (identifier?.t !== 's' || identifier.f || uid.length > 128 || /[eE][+-]?\d/.test(uid) ||
+        (platform === 'tiktok' && !demo && !/^\d+$/.test(uid))) issues.push('UID 无效或文本精度无法确认');
+    const amountFormat = platform === 'tiktok' ? /^\d{1,12}(?:\.\d{1,2})?$/ : /^\d+(?:\.\d+)?$/;
+    if (!amountFormat.test(amount) || value?.f || (value?.t === 'n' && !Number.isSafeInteger(value.v))) {
+      issues.push('金额为空、格式无效或数字精度无法确认');
+    }
+    const reportPeriod = platform === 'tiktok' ? parseReportPeriod(periodCell, !!workbook.Workbook?.WBProps?.date1904) : undefined;
+    if (reportPeriod) periods.push(reportPeriod);
+    rows.push({
+      line: index + 1, uid, amount, reportUsername, reportPeriod: reportPeriod?.raw,
+      reportPeriodParsed: reportPeriod?.start && reportPeriod.end ? reportPeriod.start + ' 至 ' + reportPeriod.end : undefined,
+      issue: issues.join('；') || undefined,
+    });
+  }
+  if (!rows.length) throw new Error('文件没有可核对的数据行。');
+  if (rows.length > REVENUE_IMPORT_MAX_ROWS) throw new Error('报表超过 10,000 行解析上限。');
+  const periodAssessment = platform === 'tiktok' ? assessReportPeriods(periods, start, end) : undefined;
+  if (periodAssessment) {
+    rows = rows.map((row, index) => {
+      const periodIssue = periodAssessment.issues[index];
+      return { ...row, periodIssue, issue: [row.issue, periodIssue].filter(Boolean).join('；') || undefined };
+    });
+  }
+  return { rows: flagDuplicateUids(rows), periodAssessment };
 }

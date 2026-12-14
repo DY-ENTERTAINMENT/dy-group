@@ -1,7 +1,8 @@
 import { supabase } from '../lib/supabase';
+import { withinRevenueRpcLimits } from './revenue-import-batch';
 
 // Keep closed until the migration has been reviewed, deployed and verified.
-export const BULK_SAVE_ENABLED = false;
+export const BULK_SAVE_ENABLED = true;
 // Enable separately only after observation deployment is approved.
 const BULK_OBSERVATION_ENABLED = false;
 export type RevenueBulkRow = { uid: string; amount: string };
@@ -15,9 +16,9 @@ export type RevenueBulkSaveResult = { requestId: string; results: RevenueBulkRow
 
 function assertReport(report: RevenueBulkReport) {
   if (!/^[a-f0-9]{64}$/.test(report.fileSha256) || report.verifiedThrough < report.periodEnd ||
-      report.rows.length < 1 || report.rows.length > 500 ||
+      !withinRevenueRpcLimits(report.rows) ||
       new Set(report.rows.map(row => row.uid)).size !== report.rows.length ||
-      report.rows.some(row => !row.uid || row.uid !== row.uid.trim() || !/^\d{1,12}(?:\.\d{1,2})?$/.test(row.amount)))
+      report.rows.some(row => !/^\d{1,128}$/.test(row.uid) || !/^\d{1,12}(?:\.\d{1,2})?$/.test(row.amount)))
     throw new Error('报表摘要、截止日期或完整行集合不符合保存条件，请重新核对。');
 }
 const args = (report: RevenueBulkReport) => ({p_platform: report.platform, p_start: report.periodStart,
@@ -60,6 +61,10 @@ export async function saveRevenueImport(report: RevenueBulkReport, selectedUids:
     ...args(report), p_request: requestId, p_selected_uids: selectedUids, p_confirmed: confirmsComplete,
   });
   if (error) throw new Error('保存结果未知或失败，请保留原请求标识并重新核对。');
+  return validateRevenueSaveResult(data, requestId, selectedUids);
+}
+
+export function validateRevenueSaveResult(data: RevenueBulkSaveResult, requestId: string, selectedUids: readonly string[]): RevenueBulkSaveResult {
   if (!data || data.requestId !== requestId || !Array.isArray(data.results) || data.results.length !== selectedUids.length)
     throw new Error('服务器返回结果不完整，请勿视为保存成功。');
   const remaining = new Set(selectedUids);
@@ -67,5 +72,21 @@ export async function saveRevenueImport(report: RevenueBulkReport, selectedUids:
     !['saved','skipped','conflict','failed'].includes(item.outcome) || typeof item.reason !== 'string')
     throw new Error('服务器返回的逐项结果无效，请勿视为保存成功。');
   if (remaining.size) throw new Error('服务器返回的逐项结果不完整，请勿视为保存成功。');
-  return data as RevenueBulkSaveResult;
+  return data;
 }
+
+export type RevenueBulkApi = {
+  actorId: () => Promise<string>;
+  preflight: (report: RevenueBulkReport) => Promise<RevenueEligibility[]>;
+  save: (report: RevenueBulkReport, selected: string[], requestId: string, confirmed: boolean) => Promise<RevenueBulkSaveResult>;
+};
+
+export const revenueBulkApi: RevenueBulkApi = {
+  async actorId() {
+    const { data, error } = await supabase.auth.getUser();
+    if (error || !data.user) throw new Error('无法确认登录身份，暂不能保存。');
+    return data.user.id;
+  },
+  preflight: preflightRevenueImport,
+  save: saveRevenueImport,
+};
