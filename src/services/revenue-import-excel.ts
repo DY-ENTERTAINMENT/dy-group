@@ -32,11 +32,11 @@ const text = (cell: XLSX.CellObject | undefined) => String(cell?.v ?? '').trim()
 const normalize = (value: string) => value.replace(/\s+/g, '').toLowerCase();
 
 export function findImportHeaders(sheet: XLSX.WorkSheet, range: XLSX.Range, platform: 'tiktok' | 'douyin') {
-  const fields = platform === 'tiktok'
+  const fields: Record<string, string[]> = platform === 'tiktok'
     ? { uid: ['主播 ID', 'TikTok ID', '报表主播 ID'], amount: ['钻石数'], username: ['主播用户名'], period: ['数据周期'] }
-    : { uid: ['主播ID'], amount: ['总音浪'], username: [] as string[], period: [] as string[] };
+    : { uid: ['主播ID'], amount: ['总音浪'], username: ['主播昵称'], account: ['抖音号'], period: [] as string[] };
   const required = platform === 'tiktok' ? ['uid', 'amount', 'period'] : ['uid', 'amount'];
-  const labels: Record<string, string> = { uid: '主播 ID', amount: platform === 'tiktok' ? '钻石数' : '总音浪', username: '主播用户名', period: '数据周期' };
+  const labels: Record<string, string> = { uid: '主播 ID', amount: platform === 'tiktok' ? '钻石数' : '总音浪', username: platform === 'tiktok' ? '主播用户名' : '主播昵称', account: '抖音号', period: '数据周期' };
   let best: { row: number; matches: Record<string, number[]>; score: number } | undefined;
   for (let row = range.s.r; row <= Math.min(range.e.r, range.s.r + 30); row++) {
     const matches: Record<string, number[]> = {};
@@ -56,7 +56,8 @@ export function findImportHeaders(sheet: XLSX.WorkSheet, range: XLSX.Range, plat
   const missing = required.filter(key => matches[key].length === 0);
   const problems = [duplicate.length ? `重复字段：${duplicate.map(key => labels[key]).join('、')}` : '', missing.length ? `未识别必要字段：${missing.map(key => labels[key]).join('、')}` : ''].filter(Boolean);
   if (problems.length) throw new Error(`${problems.join('；')}。请检查首个工作表的表头。`);
-  return { row: best!.row, uid: matches.uid[0], amount: matches.amount[0], username: matches.username[0], period: matches.period[0] };
+  const columns = { row: best!.row, uid: matches.uid[0], amount: matches.amount[0], username: matches.username[0], period: matches.period[0] };
+  return platform === 'douyin' ? { ...columns, account: matches.account[0] } : columns;
 }
 
 export type ReportPeriod = { raw: string; start?: string; end?: string; error?: string };
@@ -104,6 +105,7 @@ export type RevenueReportRow = {
   uid: string;
   amount: string;
   reportUsername?: string;
+  reportAccount?: string;
   reportPeriod?: string;
   reportPeriodParsed?: string;
   periodIssue?: string;
@@ -114,7 +116,10 @@ export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok
   if (!bytes.byteLength || bytes.byteLength > REVENUE_IMPORT_MAX_FILE_BYTES) throw new Error('文件为空或超过 10 MiB。');
   checkWorkbookArchive(bytes);
   const readLimit = REVENUE_IMPORT_MAX_ROWS + 32;
-  const workbook = XLSX.read(bytes, { type: 'array', raw: true, cellFormula: true, sheets: 0, sheetRows: readLimit });
+  const workbook = XLSX.read(bytes, {
+    type: 'array', raw: true, cellFormula: true, sheets: 0, sheetRows: readLimit,
+    ...(platform === 'douyin' ? { cellNF: true, codepage: 65001 } : {}),
+  });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet?.['!ref']) throw new Error('文件没有可读取的数据。');
   const range = XLSX.utils.decode_range((sheet['!fullref'] as string | undefined) ?? sheet['!ref']);
@@ -136,6 +141,7 @@ export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok
     const uid = text(identifier);
     const amount = text(value);
     const reportUsername = text(cell(headers.username));
+    const reportAccount = 'account' in headers ? text(cell(headers.account)) : undefined;
     const periodCell = cell(headers.period);
     if (!uid && !amount && !reportUsername && !text(periodCell)) {
       let hasData = false;
@@ -149,16 +155,25 @@ export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok
     const issues: string[] = [];
     if (!uid) issues.push('UID 为空');
     else if (platform === 'tiktok' && uid === '主播已退会') issues.push('主播已退会，不可保存');
-    else if (identifier?.t !== 's' || identifier.f || uid.length > 128 || /[eE][+-]?\d/.test(uid) ||
-        (platform === 'tiktok' && !demo && !/^\d+$/.test(uid))) issues.push('UID 无效或文本精度无法确认');
-    const amountFormat = platform === 'tiktok' ? /^\d{1,12}(?:\.\d{1,2})?$/ : /^\d+(?:\.\d+)?$/;
+    else {
+      // The verified export uses 11-digit General cells. Reject numeric cells
+      // with padded or scientific display, and keep text UIDs as supplied.
+      const shortDouyinNumber = platform === 'douyin' && identifier?.t === 'n' &&
+        Number.isSafeInteger(identifier.v) && /^[1-9]\d{10}$/.test(uid) &&
+        identifier.z === 'General' && identifier.w === uid;
+      if ((!shortDouyinNumber && identifier?.t !== 's') || identifier?.f || uid.length > 128 ||
+          /[eE][+-]?\d/.test(uid) || (!demo && !/^\d+$/.test(uid))) {
+        issues.push('UID 无效或文本精度无法确认');
+      }
+    }
+    const amountFormat = /^\d{1,12}(?:\.\d{1,2})?$/;
     if (!amountFormat.test(amount) || value?.f || (value?.t === 'n' && !Number.isSafeInteger(value.v))) {
       issues.push('金额为空、格式无效或数字精度无法确认');
     }
     const reportPeriod = platform === 'tiktok' ? parseReportPeriod(periodCell, !!workbook.Workbook?.WBProps?.date1904) : undefined;
     if (reportPeriod) periods.push(reportPeriod);
     rows.push({
-      line: index + 1, uid, amount, reportUsername, reportPeriod: reportPeriod?.raw,
+      line: index + 1, uid, amount, reportUsername, reportAccount, reportPeriod: reportPeriod?.raw,
       reportPeriodParsed: reportPeriod?.start && reportPeriod.end ? reportPeriod.start + ' 至 ' + reportPeriod.end : undefined,
       issue: issues.join('；') || undefined,
     });

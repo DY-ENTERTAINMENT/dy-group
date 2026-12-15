@@ -3,6 +3,7 @@ import { withinRevenueRpcLimits } from './revenue-import-batch';
 
 // Keep closed until the migration has been reviewed, deployed and verified.
 export const BULK_SAVE_ENABLED = true;
+export const DOUYIN_BULK_SAVE_ENABLED = true;
 // Enable separately only after observation deployment is approved.
 const BULK_OBSERVATION_ENABLED = false;
 export type RevenueBulkRow = { uid: string; amount: string };
@@ -23,7 +24,15 @@ function assertReport(report: RevenueBulkReport) {
 }
 const args = (report: RevenueBulkReport) => ({p_platform: report.platform, p_start: report.periodStart,
   p_end: report.periodEnd, p_file_sha256: report.fileSha256, p_verified_through: report.verifiedThrough, p_rows: report.rows});
-function disabled() { if (!BULK_SAVE_ENABLED) throw new Error('批量保存尚未开放：服务器接口未获批准。'); }
+function assertSaveEnabled(platform: RevenueBulkReport['platform']) {
+  if (platform === 'douyin' ? !DOUYIN_BULK_SAVE_ENABLED : !BULK_SAVE_ENABLED) {
+    throw new Error('批量保存尚未开放：服务器接口未获批准。');
+  }
+}
+
+function douyinArgs(report: RevenueBulkReport) {
+  return { p_start: report.periodStart, p_end: report.periodEnd, p_file_sha256: report.fileSha256, p_rows: report.rows };
+}
 
 // Observation and saving are independently controlled.
 // Each awaited RPC is a separate request/transaction; missing or busy profiles remain blocked.
@@ -40,8 +49,11 @@ export async function observeFutureDirectModes(profileIds: string[], shouldConti
 }
 
 export async function preflightRevenueImport(report: RevenueBulkReport): Promise<RevenueEligibility[]> {
-  disabled(); assertReport(report);
-  const { data, error } = await (supabase as any).rpc('preflight_creator_weekly_bulk_v4', args(report));
+  assertSaveEnabled(report.platform);
+  assertReport(report);
+  const { data, error } = report.platform === 'douyin'
+    ? await (supabase as any).rpc('preflight_creator_douyin_weekly_bulk_v1', douyinArgs(report))
+    : await (supabase as any).rpc('preflight_creator_weekly_bulk_v4', args(report));
   if (error || !Array.isArray(data) || data.length !== report.rows.length) throw new Error('服务器资格核对不可用或结果不完整。');
   const remaining = new Set(report.rows.map(row => row.uid));
   for (const item of data) if (!item || typeof item.uid !== 'string' || !remaining.delete(item.uid) ||
@@ -53,13 +65,15 @@ export async function preflightRevenueImport(report: RevenueBulkReport): Promise
 
 // Keep the same request ID and immutable report/selection when retrying after a timeout.
 export async function saveRevenueImport(report: RevenueBulkReport, selectedUids: string[], requestId: string, confirmsComplete: boolean): Promise<RevenueBulkSaveResult> {
-  disabled(); assertReport(report);
+  assertSaveEnabled(report.platform);
+  assertReport(report);
   const available = new Set(report.rows.map(row => row.uid));
   if (!requestId || !confirmsComplete || !selectedUids.length || new Set(selectedUids).size !== selectedUids.length ||
       selectedUids.some(uid => !available.has(uid))) throw new Error('确认内容或选中记录无效。');
-  const { data, error } = await (supabase as any).rpc('save_creator_weekly_bulk_v4', {
-    ...args(report), p_request: requestId, p_selected_uids: selectedUids, p_confirmed: confirmsComplete,
-  });
+  const selection = { p_request: requestId, p_selected_uids: selectedUids, p_confirmed: confirmsComplete };
+  const { data, error } = report.platform === 'douyin'
+    ? await (supabase as any).rpc('save_creator_douyin_weekly_bulk_v1', { ...douyinArgs(report), ...selection })
+    : await (supabase as any).rpc('save_creator_weekly_bulk_v4', { ...args(report), ...selection });
   if (error) throw new Error('保存结果未知或失败，请保留原请求标识并重新核对。');
   return validateRevenueSaveResult(data, requestId, selectedUids);
 }

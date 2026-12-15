@@ -1,5 +1,5 @@
 import { RevenueBulkSavePanel } from './RevenueBulkSavePanel';
-import { BULK_SAVE_ENABLED, revenueBulkApi, type RevenueBulkApi } from '../services/revenue-import-save';
+import { BULK_SAVE_ENABLED, DOUYIN_BULK_SAVE_ENABLED, revenueBulkApi, type RevenueBulkApi } from '../services/revenue-import-save';
 import { parseRevenueImportWorkbook, REVENUE_IMPORT_MAX_FILE_BYTES, REVENUE_IMPORT_MAX_ROWS, type RevenueReportRow } from '../services/revenue-import-excel';
 import { splitImportBatches, type RevenueImportAmount } from '../services/revenue-import-batch';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -34,8 +34,9 @@ const utcToday = () => new Date().toISOString().slice(0, 10);
 
 export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi }: { onClose: () => void; onSaved?: () => void; demo?: boolean; localApi?: LocalRevenueImportApi }) {
   const mock = import.meta.env.DEV ? localApi : undefined;
-  const bulkApi = mock?.bulk ?? (BULK_SAVE_ENABLED && !demo ? revenueBulkApi : undefined);
   const [platform,setPlatform]=useState<Platform | ''>(''); const [start,setStart]=useState(''); const [end,setEnd]=useState(''); const [confirmed,setConfirmed]=useState(false);
+  const platformSaveEnabled = platform === 'douyin' ? DOUYIN_BULK_SAVE_ENABLED : BULK_SAVE_ENABLED;
+  const bulkApi = mock?.bulk ?? (platformSaveEnabled && !demo ? revenueBulkApi : undefined);
   const [batches,setBatches]=useState<Batch[]>([]); const [error,setError]=useState(''); const [busy,setBusy]=useState(false); const [search,setSearch]=useState(''); const [filter,setFilter]=useState('');
   const [verifiedThrough,setVerifiedThrough]=useState(''); const [replacementNotice,setReplacementNotice]=useState('');
   const [saveBusy, setSaveBusy] = useState(false);
@@ -66,13 +67,13 @@ export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi 
     });
   },[batches,demo]);
   const saveCount=rows.filter(row=>row.status==='未填写／待保存前复核').length;
-  const visible=useMemo(()=>rows.filter(r=>(!filter||r.status===filter)&&`${r.line} ${r.uid} ${r.name || ''} ${r.reportUsername || ''} ${r.status} ${r.detail || ''}`.toLowerCase().includes(search.toLowerCase())),[rows,filter,search]);
+  const visible=useMemo(()=>rows.filter(r=>(!filter||r.status===filter)&&`${r.line} ${r.uid} ${r.name || ''} ${r.reportUsername || ''} ${r.reportAccount || ''} ${r.status} ${r.detail || ''}`.toLowerCase().includes(search.toLowerCase())),[rows,filter,search]);
   const sourceReport = batches.length === 1 ? batches[0] : undefined;
   const saveJob = useMemo<RevenueImportJob | undefined>(() => {
-    if (platform !== 'tiktok' || !confirmed || !sourceReport?.fileDigest || !sourceReport.saveBatches ||
-        end >= malaysiaToday() || end >= utcToday() || verifiedThrough < end || verifiedThrough > utcToday()) return undefined;
+    if (!platform || !confirmed || !sourceReport?.fileDigest || !sourceReport.saveBatches || end >= malaysiaToday()) return undefined;
+    if (platform === 'tiktok' && (end >= utcToday() || verifiedThrough < end || verifiedThrough > utcToday())) return undefined;
     return { platform, periodStart: start, periodEnd: end, fileSha256: sourceReport.fileDigest,
-      verifiedThrough, batches: sourceReport.saveBatches };
+      verifiedThrough: platform === 'douyin' ? end : verifiedThrough, batches: sourceReport.saveBatches };
   }, [sourceReport, platform, start, end, confirmed, verifiedThrough]);
   const sourceRows = useMemo(() => {
     const eligibleInput = new Set(sourceReport?.saveBatches?.flatMap(batch => batch.map(row => row.uid)));
@@ -211,7 +212,7 @@ export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi 
         }
       }
       if (!isCurrent()) return;
-      const saveBatches = platform === 'tiktok' && chunks.length
+      const saveBatches = chunks.length
         ? chunks.map(chunk => chunk.map(({ uid, amount }) => ({ uid, amount }))) : undefined;
       setBatches(current => [...current, { fileName: file.name, start, end, periodKey, rows: result,
         actualPeriod: periodAssessment?.actual, periodAbnormalCount: periodAssessment?.abnormalCount,
@@ -256,11 +257,12 @@ export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi 
             onChange={event => setVerifiedThrough(event.target.value)} />
         </label>
         {end && end >= utcToday() ? <p className="form-alert">TikTok 的 UTC+0 报表周期尚未结束，本次仅供核对。</p> : null}
-      </> : null}
+      </> : platform === 'douyin' && end && end >= malaysiaToday() ?
+        <p className="form-alert">抖音所选账期尚未结束，本次仅供核对。</p> : null}
       <label className="revenue-import-confirm"><input type="checkbox" disabled={busyWithReport} checked={confirmed}
         onChange={event => { invalidateResults(); setConfirmed(event.target.checked); }} />
         {platform === 'tiktok' ? '我已在 TikTok 后台核实官方 UTC+0 统计口径及报表日期，日期对应公司指定账期。' :
-          '我已核实平台报表的日期和统计口径符合公司账期。'}
+          '我已核实抖音报表包含所选账期的完整数据，日期和统计口径符合公司账期。'}
       </label>
       <div className="revenue-import-file">
         <label className={'revenue-import-file-button' + (fileDisabled ? ' is-disabled' : '')}>
@@ -279,7 +281,7 @@ export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi 
         <p>实际账期：{batch.rows[0]?.period || '未匹配组长设置'} · Excel 日期：{batch.actualPeriod ?? '由操作者核对'} · {batch.rows.length} 行</p>
         {platform === 'tiktok' ? <p>报表统计时区 UTC+0 · 人工核实截止 {verifiedThrough || '未提供'}</p> : null}
         {batch.periodBlocked ? <p>账期核对未通过，{batch.periodAbnormalCount || 0} 行报表日期异常。未进行服务器匹配。</p> : null}
-        {bulkApi && platform === 'tiktok' && !batch.periodBlocked && !batch.fileDigest ?
+        {bulkApi && !batch.periodBlocked && !batch.fileDigest ?
           <p>无法计算原始文件 SHA-256，仅可核对。</p> : null}
         <button type="button" disabled={busyWithReport} onClick={() => {
           setBatches(current => current.filter(item => item.start !== batch.start)); setPage(0);
@@ -310,7 +312,8 @@ export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi 
           <thead><tr>{['行', '主播', '平台', 'UID', '计算方式', '周期', 'Excel 金额', '系统金额', '差额（Excel − 系统）', '状态 / 原因'].map(label =>
             <th key={label}>{label}</th>)}</tr></thead>
           <tbody>{shown.map(row => <tr className={row.status === '数值冲突' ? 'is-conflict' : undefined} key={row.batchStart + ':' + row.line}>
-            <td>{row.line}</td><td>{row.name || '—'}{row.reportUsername ? <><br/><small>报表用户名：{row.reportUsername}</small></> : null}</td>
+            <td>{row.line}</td><td>{row.name || '—'}{row.reportUsername ? <><br/><small>{platform === 'douyin' ? '报表昵称' : '报表用户名'}：{row.reportUsername}</small></> : null}
+              {row.reportAccount ? <><br/><small>抖音号：{row.reportAccount}</small></> : null}</td>
             <td>{platformName}</td><td>{row.uid || '—'}</td><td>{row.cycle || '—'}</td>
             <td>实际账期：{row.period || '—'}<br/>Excel 日期：{row.reportPeriodParsed || '无法确认'}<br/>原始单元格：{row.reportPeriod || '空'}</td>
             <td>{row.amount || '—'}</td><td>{row.existing || '—'}</td><td>{row.difference || '—'}</td>
@@ -319,6 +322,7 @@ export function RevenueImportPreview({ onClose, onSaved, demo = false, localApi 
         </table></div>
         <div className="revenue-import-cards">{shown.map(row => <article className={row.status === '数值冲突' ? 'is-conflict' : undefined} key={row.batchStart + ':' + row.line}>
           <strong>{row.name || row.reportUsername || '未匹配'} · {row.status}</strong>
+          {row.reportAccount ? <p>抖音号：{row.reportAccount}</p> : null}
           <p>{platformName} · UID {row.uid || '—'} · 第 {row.line} 行 · {row.cycle || '—'}</p>
           <p>实际账期：{row.period || '—'}<br/>Excel 日期：{row.reportPeriodParsed || '无法确认'}<br/>原始单元格：{row.reportPeriod || '空'}</p>
           <p>Excel 金额：{row.amount || '—'} · 系统金额：{row.existing || '—'} · 差额：{row.difference || '—'}</p>
