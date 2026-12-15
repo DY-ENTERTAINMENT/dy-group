@@ -1,8 +1,9 @@
 import { NotificationRecordDot, NotificationResultDot, NotificationTargetDot, SeenResourceNotifications } from '../components/NotificationState';
 import { notificationTime } from '../services/notification-contract';
 import { RevenueImportPreview } from './RevenueImportPreview';
+import { MonthlyRevenueCheck } from './MonthlyRevenueCheck';
 import './AgentRevenueLayout.css';
-import { useEffect, useLayoutEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { ArrowUpRight, CalendarCheck, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, Eye, FileWarning, Leaf, Layers3, Plus, RefreshCw, Search, Send, Settings, Trash2, UserRound, X } from 'lucide-react';
 import { useRef } from 'react';
 import { revenueCycleService, type RevenueMonthContext, type MonthlyRevenueRecord } from '../services/revenue-cycle.service';
@@ -2506,6 +2507,9 @@ function AgentPeriodRevenuePanel(props: {
 }) {
   const permissions = usePermissions();
   const [importOpen, setImportOpen] = useState(false);
+  const [monthlyCheckOpen, setMonthlyCheckOpen] = useState(false);
+  const canPreviewImport = permissions.isSuperAdmin || permissions.canUse('agent-revenue-bulk-import');
+  const closeMonthlyCheck = useCallback(() => setMonthlyCheckOpen(false), []);
   const todayIso = useMemo(() => formatLocalDate(new Date()), []);
   const todayMonth = todayIso.slice(0, 7);
   const monthDateRange = useMemo(() => getMonthDateRange(props.month), [props.month]);
@@ -2823,7 +2827,8 @@ function AgentPeriodRevenuePanel(props: {
             refreshing={props.loading || weeklyLoading || periodLoading}
             canSetPeriods={canSetPeriods}
             onOpenPeriodSettings={() => setPeriodModalOpen(true)}
-            onImport={(permissions.isSuperAdmin || permissions.canUse('agent-revenue-bulk-import')) ? () => setImportOpen(true) : undefined}
+            onImport={canPreviewImport ? () => setImportOpen(true) : undefined}
+            onMonthlyCheck={canPreviewImport ? () => setMonthlyCheckOpen(true) : undefined}
             onResetFilters={resetRowFilters}
           />
 
@@ -2845,7 +2850,14 @@ function AgentPeriodRevenuePanel(props: {
         </>
       )}
 
-      {importOpen && (permissions.isSuperAdmin || permissions.canUse('agent-revenue-bulk-import')) ? <RevenueImportPreview onClose={() => setImportOpen(false)} onSaved={refreshRevenueWorkbench} /> : null}
+      {importOpen && canPreviewImport ? <RevenueImportPreview onClose={() => setImportOpen(false)} onSaved={refreshRevenueWorkbench} /> : null}
+      {monthlyCheckOpen && canPreviewImport ? <MonthlyRevenueCheck
+        key={props.regionId}
+        initialMonth={props.month}
+        initialPlatform={filters.platform === 'dual_platform' ? '' : filters.platform}
+        regionId={props.regionId || (permissions.isSuperAdmin ? '' : props.options.currentEmployee?.region_id || '')}
+        onClose={closeMonthlyCheck}
+      /> : null}
 
       {!featureUnavailable && activeRow ? (
         <WeeklyRevenueModal
@@ -2890,6 +2902,7 @@ function OperationFilterBar(props: {
   onRegion: (value: string) => void;
   onRefresh: () => void;
   onImport?: () => void;
+  onMonthlyCheck?: () => void;
   refreshing: boolean;
   canSetPeriods: boolean;
   onOpenPeriodSettings: () => void;
@@ -2978,6 +2991,7 @@ function OperationFilterBar(props: {
         <button className="secondary-button compact-button agent-operation-refresh-button" type="button" onClick={props.onResetFilters}>重置筛选</button>
         <button className="secondary-button compact-button agent-operation-refresh-button" type="button" onClick={props.onRefresh} disabled={props.refreshing}><RefreshCw size={15} /><span>刷新</span></button>
         {props.onImport ? <button className="secondary-button compact-button agent-operation-refresh-button" type="button" onClick={props.onImport}>批量导入流水</button> : null}
+        {props.onMonthlyCheck ? <button className="secondary-button compact-button agent-operation-refresh-button" type="button" onClick={props.onMonthlyCheck}>月度流水核对</button> : null}
       </div>
     </div>
   );

@@ -1,0 +1,103 @@
+.modal-panel.wide.monthly-revenue-check {
+  width: min(100%, 1080px);
+}
+
+.monthly-check-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.monthly-check-controls label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted, #526175);
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.monthly-check-controls input,
+.monthly-check-controls select {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: var(--panel, #fff);
+  color: inherit;
+  font: inherit;
+}
+
+.monthly-check-help {
+  margin: 12px 0;
+  color: var(--muted, #526175);
+  font-size: 13px;
+}
+
+.monthly-check-issues {
+  padding: 10px 12px 10px 28px;
+  border: 1px solid #fed7aa;
+  border-radius: 6px;
+  background: #fff7ed;
+  color: #9a3412;
+  overflow-wrap: anywhere;
+}
+
+.monthly-check-table {
+  overflow-x: auto;
+}
+
+.monthly-check-table table {
+  width: 100%;
+  min-width: 580px;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.monthly-check-table th,
+.monthly-check-table td {
+  padding: 9px;
+  border-bottom: 1px solid #e2e8f0;
+  overflow-wrap: anywhere;
+}
+
+.monthly-check-table th,
+.monthly-check-detail {
+  background: #f4f7fb;
+}
+
+.monthly-check-table small {
+  display: block;
+  color: var(--muted, #526175);
+}
+
+.monthly-check-creator {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary, #235ba8);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.monthly-check-equal { color: #166534; }
+.monthly-check-attention { color: #9a3412; }
+
+.monthly-check-detail p,
+.monthly-check-detail ul {
+  margin: 6px 0;
+}
+
+.monthly-check-pagination {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}

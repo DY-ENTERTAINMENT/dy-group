@@ -112,13 +112,13 @@ export type RevenueReportRow = {
   issue?: string;
 };
 
-export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok' | 'douyin', start: string, end: string, demo = false) {
+export function readRevenueWorkbook(bytes: ArrayBuffer, options: Pick<XLSX.ParsingOptions, 'cellNF' | 'codepage'> = {}) {
   if (!bytes.byteLength || bytes.byteLength > REVENUE_IMPORT_MAX_FILE_BYTES) throw new Error('文件为空或超过 10 MiB。');
   checkWorkbookArchive(bytes);
   const readLimit = REVENUE_IMPORT_MAX_ROWS + 32;
   const workbook = XLSX.read(bytes, {
     type: 'array', raw: true, cellFormula: true, sheets: 0, sheetRows: readLimit,
-    ...(platform === 'douyin' ? { cellNF: true, codepage: 65001 } : {}),
+    ...options,
   });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet?.['!ref']) throw new Error('文件没有可读取的数据。');
@@ -130,6 +130,11 @@ export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok
   if (range.e.r >= readLimit - 1 || width > 256 || height * width > 500_000) {
     throw new Error('工作表范围超过解析限制，请检查报表。');
   }
+  return { sheet, range, workbook };
+}
+
+export function parseRevenueImportWorkbook(bytes: ArrayBuffer, platform: 'tiktok' | 'douyin', start: string, end: string, demo = false) {
+  const { sheet, range, workbook } = readRevenueWorkbook(bytes, platform === 'douyin' ? { cellNF: true, codepage: 65001 } : {});
   const headers = findImportHeaders(sheet, range, platform);
   let rows: RevenueReportRow[] = [];
   const periods: ReportPeriod[] = [];
