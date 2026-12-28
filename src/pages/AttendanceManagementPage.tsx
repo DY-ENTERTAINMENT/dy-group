@@ -923,7 +923,7 @@ export function buildSummaries(
     let abnormalPunchCount = 0;
 
     const employeeRecords = attendanceRecords.filter(
-      (record) => record.employee_id === employee.id && shouldCountAttendanceDate(employee, toDateKey(new Date(record.punched_at))),
+      (record) => record.employee_id === employee.id && !recoveredClockOutRecordIds.has(record.id) && shouldCountAttendanceDate(employee, toDateKey(new Date(record.punched_at))),
     );
     const expectedIp = mostFrequent(employeeRecords.map((record) => record.ip_address).filter(Boolean) as string[]);
     const expectedDevice = mostFrequent(employeeRecords.map((record) => record.device_info).filter(Boolean));
@@ -1307,7 +1307,7 @@ function buildTodayAttendanceRows(
     const hasCompletedOvertimeBreak = Boolean(breakStart && breakEnd && minutesBetween(breakStart.punched_at, breakEnd.punched_at) > 60);
     const hasOpenOvertimeBreak = Boolean(activeBreak?.durationMinutes && activeBreak.durationMinutes > 60);
     const hasOvertimeBreak = Boolean(employee.require_attendance && !effectiveAttendanceDay?.exemptFromRules && (hasCompletedOvertimeBreak || hasOpenOvertimeBreak));
-    const employeeRecords = attendanceRecords.filter((record) => record.employee_id === employee.id && shouldCountAttendanceDate(employee, malaysiaDateKey(new Date(record.punched_at))));
+    const employeeRecords = attendanceRecords.filter((record) => record.employee_id === employee.id && !recoveredClockOutRecordIds.has(record.id) && shouldCountAttendanceDate(employee, malaysiaDateKey(new Date(record.punched_at))));
     const expectedIp = mostFrequent(employeeRecords.map((record) => record.ip_address).filter(Boolean) as string[]);
     const expectedDevice = mostFrequent(employeeRecords.map((record) => record.device_info).filter(Boolean));
     const expectedGps = mostFrequent(employeeRecords.map((record) => gpsKey(record)).filter(Boolean));

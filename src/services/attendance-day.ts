@@ -83,6 +83,8 @@ export function summarizeAttendanceDay(records: AttendanceDayRecord[]): Attendan
 /** Returns the sole UI candidate; the database RPC repeats every security check. */
 export function findRecoverableBreakClockOut<T extends AttendanceDayRecord>(records: T[]): T | null {
   const sorted = sortAttendanceRecords(records);
+  const target = sorted[sorted.length - 1];
+  if (target && sorted.some(row => row.clockOutRecovery && mytDateKey(row.punched_at) === mytDateKey(target.punched_at))) return null;
   let hasClockIn = false;
   let breakOpen = false;
   let candidate: T | null = null;
@@ -100,4 +102,20 @@ export function findRecoverableBreakClockOut<T extends AttendanceDayRecord>(reco
   }
 
   return candidate;
+}
+
+/** UI hint only. The RPC rechecks the exact punch and server time under lock. */
+export function workingRecoveryWindow(records: AttendanceDayRecord[], now: Date) {
+  const rows = sortAttendanceRecords(records);
+  const last = rows.pop();
+  if (!last || last.punch_type !== 'clock_out' || last.clockOutRecovery) return null;
+  const stamp = Date.parse(last.punched_at);
+  if (!Number.isFinite(stamp) || stamp > now.getTime() || mytDateKey(last.punched_at) !== mytDateKey(now)) return null;
+  const prior = rows.filter(row => mytDateKey(row.punched_at) === mytDateKey(now));
+  if (prior.some(row => row.punch_type === 'clock_out' || Date.parse(row.punched_at) >= stamp)) return null;
+  if (summarizeAttendanceDay(prior).status !== 'working') return null;
+  const midnight = Date.parse(mytDateKey(now) + 'T00:00:00+08:00') + 86400000;
+  const seconds = Math.ceil((Math.min(stamp + 300000, midnight) - now.getTime()) / 1000);
+  if (seconds <= 0) return null;
+  return { id: last.id, countdown: [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':') };
 }

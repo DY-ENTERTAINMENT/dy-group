@@ -184,7 +184,7 @@ export type AttendanceClockOutRecovery = {
   original_clock_out_at: string;
   recovered_at: string;
   recovered_by: string;
-  reason: 'break_clock_out_mistake';
+  reason: 'break_clock_out_mistake' | 'working_clock_out_mistake';
   created_at: string;
 };
 
@@ -1403,6 +1403,10 @@ export type Database = {
           p_ip_address: string | null;
           p_device_info: string;
         };
+        Returns: string;
+      };
+      recover_my_working_clock_out: {
+        Args: { p_record_id: string };
         Returns: string;
       };
       recover_my_break_clock_out: {

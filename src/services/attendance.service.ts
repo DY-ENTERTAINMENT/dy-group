@@ -71,6 +71,11 @@ export const attendanceService = {
     }
   },
 
+  async recoverMyWorkingClockOut(recordId: string) {
+    const { error } = await supabase.rpc('recover_my_working_clock_out', { p_record_id: recordId });
+    if (error) throw new Error(error.code === 'P0001' ? error.message : '恢复结果未确认，请刷新时间线核对。');
+  },
+
   async recoverMyBreakClockOut() {
     const { error } = await supabase.rpc('recover_my_break_clock_out');
     if (error) throw error;
