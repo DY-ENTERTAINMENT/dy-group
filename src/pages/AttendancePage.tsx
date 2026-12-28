@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BriefcaseBusiness, Camera, Coffee, Clock, LogOut, MapPin, Play, RefreshCw } from 'lucide-react';
+import { ClockOutDialog } from '../components/ClockOutDialog';
 import { SystemModal } from '../components/SystemModal';
 import { OutgoingEmployeePreview } from '../components/OutgoingPreview';
 import { OutgoingRealEmployeePanel, OutgoingRealPunchActions } from '../components/OutgoingRealPanels';
@@ -35,6 +36,7 @@ export function AttendancePage() {
   const [cameraReady, setCameraReady] = useState(false);
   const [locating, setLocating] = useState(false);
   const [loadingToday, setLoadingToday] = useState(true);
+  const [todayUnavailable, setTodayUnavailable] = useState(false);
   const [loadingMonth, setLoadingMonth] = useState(false);
   const [submitting, setSubmitting] = useState<AttendancePunchType | null>(null);
   const [pending, setPending] = useState<PendingPunch>(null);
@@ -76,14 +78,25 @@ export function AttendancePage() {
   async function loadToday(profileId = profile?.id) {
     if (!profileId) return; setLoadingToday(true); setError(''); const date = todayMytDateKey();
     try { setTodayRecords(await attendanceService.listMyAttendanceRecords(profileId, { start: `${date}T00:00:00+08:00`, end: nextMytDay(date) })); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : '读取今日打卡记录失败。'); } finally { setLoadingToday(false); }
+    catch (reason) {
+      setTodayUnavailable(true);
+      setError(reason instanceof Error ? reason.message : '读取今日打卡记录失败。');
+      return;
+    } finally { setLoadingToday(false); }
+    setTodayUnavailable(false);
   }
   async function loadMonth(profileId = profile?.id) {
     if (!profileId) return; setLoadingMonth(true); setError('');
     try { setMonthRecords(await attendanceService.listMyAttendanceRecords(profileId, mytMonthRange(month))); }
     catch (reason) { setError(reason instanceof Error ? reason.message : '读取考勤记录失败。'); } finally { setLoadingMonth(false); }
   }
-  function requestPunch(type: AttendancePunchType) { const warning = punchWarning(type, summary, today); if (warning === 'blocked') return; if (warning) { setPending({ type, warning }); return; } void submitPunch(type); }
+  function requestPunch(type: AttendancePunchType) {
+    if (busy || pending || (type === 'clock_out' && summary.breakOpen)) return;
+    const warning = punchWarning(type, summary, today);
+    if (warning === 'blocked') return;
+    if (warning || type === 'clock_out') setPending({ type, warning: warning ?? '' });
+    else void submitPunch(type);
+  }
   async function submitPunch(type: AttendancePunchType) {
     if (punchInFlightRef.current || !profile?.id) return;
     if (!cameraReady) { setError('请先开启摄像头。'); return; }
@@ -118,14 +131,21 @@ export function AttendancePage() {
     const values = createOutgoingCaptureValues({ requestId: request.id, profileId: profile.id, photo: await capturePhoto(), latitude: position.latitude, longitude: position.longitude, accuracy: position.accuracy }, phase);
     if (phase === 'start') await outgoingRealAdapter.startOutgoing(values); else await outgoingRealAdapter.finishOutgoing(values);
   }
-  const busy = Boolean(submitting) || locating;
+  const busy = loadingToday || todayUnavailable || Boolean(submitting) || locating;
   return <section className="attendance-page employee-attendance-page">
     <div className="attendance-page-tabs" role="tablist"><button className={tab === 'today' ? 'active' : ''} type="button" onClick={() => setTab('today')}>今日打卡</button><button className={tab === 'history' ? 'active' : ''} type="button" onClick={() => setTab('history')}>我的考勤记录</button></div>
     {tab === 'today' ? <div className="attendance-grid"><div className="camera-panel"><div className="panel-title-row"><div><span>实时拍照</span><h3>浏览器摄像头</h3></div><Camera size={22} /></div><div className="camera-frame"><video ref={videoRef} autoPlay playsInline muted />{!cameraReady ? <div className="camera-placeholder">等待摄像头授权</div> : null}</div><canvas ref={canvasRef} className="hidden-canvas" />
       <p className="employee-location"><MapPin size={16} />{locating ? '正在获取当前位置…' : geo ? `定位成功 · 精度 ±${Math.round(geo.accuracy ?? 0)} 米` : '尚未取得定位'}</p><button className="secondary-button compact-button" type="button" onClick={locate} disabled={busy}>{locating && !submitting ? '定位中...' : '重新定位'}</button><PunchActions records={today} summary={summary} busy={busy} submitting={submitting} onPunch={requestPunch} />{recoverableClockOut ? <div className="form-alert"><strong>检测到你在休息尚未结束时进行了下班操作。</strong><span>如果这是误操作，可以恢复本次考勤。原下班记录会保留用于审计。</span><button className="secondary-button compact-button" type="button" onClick={() => void recoverBreakClockOut()} disabled={busy}>误点下班，恢复考勤</button></div> : null}{outgoingMode === 'local-preview' && profile ? <OutgoingAttendanceMockSelector profileId={profile.id} date={todayMytDateKey()} status={mockAttendanceStatus} onChanged={refreshOutgoing} /> : null}{outgoingMode === 'local-preview' ? <OutgoingPunchActions request={currentOutgoing} canStart={outgoingAttendanceStatus === 'working' && !busy} attendanceStatus={outgoingAttendanceStatus} onChanged={refreshOutgoing} onMessage={setMessage} onError={setError} /> : null}{outgoingMode === 'real' ? <OutgoingRealPunchActions request={realOutgoing} canStart={summary.status === 'working' && !busy} onCapture={captureRealOutgoing} onChanged={refreshOutgoing} onMessage={setMessage} onError={setError} /> : null}</div>
       <div className="employee-today-details"><div className={`employee-status-card employee-status-${summary.status}`}><span>当前状态</span><div className="employee-status-main"><StatusIcon status={summary.status} size={30} /><strong>{statusLabels[summary.status]}</strong></div><p><Clock size={16} />{formatMytDateTime(now)}</p></div>{summary.anomalies.length ? <div className="employee-anomalies"><strong>记录提示</strong>{summary.anomalies.map((item) => <span key={item}>{item}</span>)}</div> : null}{error ? <p className="form-alert">{error}</p> : null}{message ? <p className="form-success">{message}</p> : null}<Timeline title="今日完整打卡时间线" records={today} loading={loadingToday} />{profile && outgoingMode === 'local-preview' ? <OutgoingEmployeePreview profileId={profile.id} profileName={profile.nickname || profile.full_name || profile.email} regionId={profile.region_id} regionCode="当前区域" onChanged={refreshOutgoing} /> : null}{profile && outgoingMode === 'real' ? <OutgoingRealEmployeePanel regionId={profile.region_id} onChanged={refreshOutgoing} /> : null}</div></div>
       : <div className="employee-history"><div className="employee-history-controls"><label>月份<input type="month" value={month} onChange={(event) => { setMonth(event.target.value); setExpandedDate(null); }} /></label><button className="secondary-button compact-button employee-history-refresh" type="button" onClick={() => loadMonth()} disabled={loadingMonth}><RefreshCw size={16} /><span>刷新</span></button></div>{error ? <p className="form-alert">{error}</p> : null}{loadingMonth ? <div className="employee-empty-state">正在读取考勤记录...</div> : days.length === 0 ? <div className="employee-empty-state">该月份暂无打卡记录。</div> : <div className="employee-day-cards">{days.map(([date, rows]) => { const daySummary = summarizeAttendanceDay(rows); const expanded = expandedDate === date; return <article className="employee-day-card" key={date}><button className="employee-day-card-head" type="button" onClick={() => setExpandedDate(expanded ? null : date)}><div><strong>{formatMytDate(date)}</strong><span className={`today-status today-status-${daySummary.status}`}>{statusLabels[daySummary.status]}</span></div><span>{expanded ? '收起' : '查看详情'}</span></button><DayOverview records={rows} />{expanded ? <Timeline title="当天完整原始记录" records={rows} /> : null}</article>; })}</div>}</div>}
-    {pending ? <SystemModal title="确认打卡" subtitle={labels[pending.type]} ariaLabel="确认打卡" onClose={() => setPending(null)} footer={<><button className="secondary-button compact-button" type="button" onClick={() => setPending(null)}>取消</button><button className="primary-button compact-button" type="button" onClick={() => void submitPunch(pending.type)}>确认继续</button></>}><p className="form-helper">{pending.warning}</p><p className="form-helper">这会新增一条真实打卡记录，不会自动补齐或修正任何缺失记录。</p></SystemModal> : null}
+    {pending?.type === 'clock_out' ? profile && <ClockOutDialog
+      profileId={profile.id} now={now} clockIn={today.find(row => row.punch_type === 'clock_in')?.punched_at}
+      warning={pending.warning} onClose={() => setPending(null)}
+      onConfirm={() => {
+        setPending(null);
+        if (!busy && !summary.hasClockOut && !summary.breakOpen) void submitPunch('clock_out');
+      }}
+    /> : pending ? <SystemModal title="确认打卡" subtitle={labels[pending.type]} ariaLabel="确认打卡" onClose={() => setPending(null)} footer={<><button className="secondary-button compact-button" type="button" onClick={() => setPending(null)}>取消</button><button className="primary-button compact-button" type="button" onClick={() => void submitPunch(pending.type)}>确认继续</button></>}><p className="form-helper">{pending.warning}</p><p className="form-helper">这会新增一条真实打卡记录，不会自动补齐或修正任何缺失记录。</p></SystemModal> : null}
   </section>;
 }
 
