@@ -110,7 +110,12 @@ export function AttendancePage() {
     if (busy || pending || (type === 'clock_out' && summary.breakOpen)) return;
     const warning = punchWarning(type, summary, today);
     if (warning === 'blocked') return;
-    if (warning || type === 'clock_out') setPending({ type, warning: warning ?? '' });
+    const firstClockIn = type === 'clock_out'
+      ? today.find(row => row.punch_type === 'clock_in' && Number.isFinite(Date.parse(row.punched_at)))
+      : undefined;
+    const confirmClockOut = type === 'clock_out' &&
+      (!firstClockIn || Date.now() - Date.parse(firstClockIn.punched_at) < 510 * 60_000);
+    if (warning || confirmClockOut) setPending({ type, warning: warning ?? '' });
     else void submitPunch(type);
   }
   async function submitPunch(type: AttendancePunchType) {
